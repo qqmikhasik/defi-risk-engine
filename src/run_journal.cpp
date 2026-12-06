@@ -301,7 +301,12 @@ std::string encode_decision(const std::optional<Decision>& decision) {
     json.add("upper_ltv", decimal(risk.upper));
     json.add("target_ltv", decimal(risk.target));
     json.add("effective_target_ltv", decimal(decision->effective_target));
-    json.add("liquidation_probability", decimal(risk.liquidation_probability));
+    json.add("liquidation_probability", risk.probability_available ? decimal(risk.liquidation_probability) : "null");
+    json.add("health_factor", risk.health_factor ? decimal(*risk.health_factor) : "null");
+    json.add("price_drop_to_liquidation", risk.price_drop_to_liquidation ? decimal(*risk.price_drop_to_liquidation) : "null");
+    json.add("debt_growth_to_liquidation", risk.debt_growth_to_liquidation ? decimal(*risk.debt_growth_to_liquidation) : "null");
+    json.add("reserve_ltv", risk.reserve_ltv ? decimal(*risk.reserve_ltv) : "null");
+    json.add("switch_seconds_left", risk.switch_seconds_left ? std::to_string(*risk.switch_seconds_left) : "null");
     json.add("early_exit_usdc", optional_amount(decision->exit_usdc));
     json.add("hold_to_maturity_usdc", optional_amount(risk.hold_usdc));
     json.add("debt_amount_usdc", amount(decision->debt_amount));
@@ -467,8 +472,11 @@ void print_values(std::ostream& output, const Decision& decision) {
     const auto& risk = decision.risk;
     output << "LTV " << decimal(risk.ltv) << ", нижняя граница " << decimal(risk.lower)
            << ", верхняя граница " << decimal(risk.upper)
-           << ", действующая цель " << decimal(decision.effective_target)
-           << ", вероятность ликвидации " << decimal(risk.liquidation_probability);
+           << ", действующая цель " << decimal(decision.effective_target);
+    if (risk.probability_available) output << ", вероятность ликвидации " << decimal(risk.liquidation_probability);
+    if (risk.health_factor) output << ", HF " << decimal(*risk.health_factor);
+    if (risk.reserve_ltv) output << ", резервный LTV " << decimal(*risk.reserve_ltv);
+    if (risk.switch_seconds_left) output << ", до переключения (с) " << *risk.switch_seconds_left;
     if (decision.exit_usdc) {
         output << ", остаток при выходе USDC " << decision.exit_usdc->str();
     }

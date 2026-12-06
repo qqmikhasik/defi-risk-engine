@@ -4,6 +4,30 @@
 #include <gtest/gtest.h>
 
 namespace defi_risk {
+TEST(Backtest, ProtectsBothOracleValuationsWithSmallestSale) {
+    const auto s=read_settings(DRE_EXAMPLE_DIR "/control.conf");
+    Dataset db(s.dataset);
+    MarketHistory source(db,s);
+    Event event;
+    event.block=source.start();
+    auto o=source.observation(event.block).value();
+    o.reserve_price=o.oracle*9/10;
+    o.switch_at=event.block.timestamp+1234;
+    const Position p{1000,800,0,true};
+    auto risk=market_risk(source,o,source.maturity(),s,p,event,{});
+    ASSERT_TRUE(risk && risk->reserve_ltv && risk->reduce_debt && risk->reduce_collateral);
+    EXPECT_NEAR(*risk->reserve_ltv,8.0/9.0,1e-12);
+    EXPECT_EQ(risk->switch_seconds_left,1234);
+    EXPECT_NEAR(*risk->health_factor,.915/.8,1e-12);
+    EXPECT_NEAR(*risk->price_drop_to_liquidation,1-.8/.915,1e-12);
+    EXPECT_NEAR(*risk->debt_growth_to_liquidation,.915/.8-1,1e-12);
+    EXPECT_FALSE(risk->probability_available);
+    unsigned sale=0;
+    while (5*(800-sale) > 4*((1000-sale)*9/10)) ++sale;
+    EXPECT_EQ(*risk->reduce_collateral,sale);
+    EXPECT_EQ(*risk->reduce_debt,sale);
+}
+
 TEST(Backtest, ReducesOnlyOnSeventhBlockAndSettlesOnEighth) {
     const auto s=read_settings(DRE_EXAMPLE_DIR "/control.conf");
     Dataset db(s.dataset);

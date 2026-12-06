@@ -158,6 +158,10 @@ struct RiskAssessment {
     std::optional<UInt256> reduce_debt;        ///< Объём погашаемого долга.
     std::optional<UInt256> reduce_collateral;  ///< Объём реализуемого PT.
     std::optional<UInt256> increase_debt;       ///< Объём дополнительного займа.
+    std::optional<double> health_factor{}, price_drop_to_liquidation{}, debt_growth_to_liquidation{};
+    std::optional<double> reserve_ltv{};  ///< LTV по резервному оракулу во время расхождения.
+    std::optional<std::int64_t> switch_seconds_left{};  ///< Оставшееся время таймера.
+    bool probability_available{true};  ///< Количественная вероятностная модель применима.
 };
 
 /// @brief Расчёт риска для актуальной позиции и данных, доступных на данном событии.

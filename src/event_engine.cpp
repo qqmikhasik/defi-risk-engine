@@ -255,9 +255,11 @@ Decision choose_action(const Position& position, const RiskAssessment& risk,
         }
     }
 
-    if (risk.ltv > risk.upper) {
+    if (risk.ltv > risk.upper || risk.reserve_ltv.value_or(0) > risk.upper) {
         decision.action = Action::reduce_leverage;
-        decision.reason = "Фактический LTV выше верхней границы";
+        decision.reason = risk.reserve_ltv.value_or(0) > risk.upper
+            ? "LTV по резервной цене выше верхней границы до переключения оракула"
+            : "Фактический LTV выше верхней границы";
         decision.debt_amount = risk.reduce_debt.value_or(UInt256{});
         decision.collateral_amount = risk.reduce_collateral.value_or(UInt256{});
     } else if (decision.exit_usdc && risk.hold_usdc && *decision.exit_usdc > *risk.hold_usdc) {

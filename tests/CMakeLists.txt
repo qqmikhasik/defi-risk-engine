@@ -19,6 +19,12 @@ include(GoogleTest)
 gtest_discover_tests(morpho_position_test)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_executable(protocol_probe protocol_probe.cpp)
+target_link_libraries(protocol_probe PRIVATE defi_risk_core)
+target_compile_options(protocol_probe PRIVATE ${DRE_WARNINGS})
+add_test(NAME ProtocolMorpho.ArchivePositions COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/protocol_history_test.py $<TARGET_FILE:protocol_probe>)
+
 add_test(NAME Backtest.CommandLineAcceptance
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_cli.py
             $<TARGET_FILE:defi-risk-engine> ${PROJECT_SOURCE_DIR}/examples)

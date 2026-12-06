@@ -80,8 +80,11 @@ RunSettings read_settings(const std::filesystem::path& path) {
             s.account.find_first_not_of("0123456789abcdefABCDEF",2) != std::string::npos)
             throw std::invalid_argument("account: ожидается адрес Ethereum");
     }
-    if (s.mode == "backtest") s.dataset = path.parent_path() / get("dataset");
-    else s.rpc = get("rpc");
+    if (s.mode == "backtest") {
+        if (fields.contains("dataset") && fields.contains("recording"))
+            throw std::invalid_argument("dataset, recording: выберите один источник backtest");
+        if (!fields.contains("recording")) s.dataset = path.parent_path() / get("dataset");
+    } else s.rpc = get("rpc");
     if (fields.contains("recording")) s.recording = path.parent_path() / get("recording");
     s.journal = fields.contains("journal") ? std::filesystem::path(get("journal")) : "decisions.jsonl.gz";
     s.target = fraction("target", .8); s.epsilon = fraction("epsilon", .0001);

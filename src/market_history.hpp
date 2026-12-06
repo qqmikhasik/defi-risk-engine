@@ -14,6 +14,14 @@ struct MarketObservation {
     UInt256 rebalance_cost;
     Costs costs;
     UInt256 redemption_num, redemption_den;
+    std::optional<UInt256> reserve_price{};  ///< Цена резервного источника при запущенном таймере.
+    std::optional<std::int64_t> switch_at{};  ///< Время переключения на резерв из наблюдения.
+};
+
+/// Вероятность и граница TWAP для текущих входов и LTV.
+struct MarketForecast {
+    double upper_ltv;
+    double liquidation_probability;
 };
 
 /// Исторический режим упорядочивает логи по индексу, запись paper хранит доставку.
@@ -41,6 +49,11 @@ UInt256 collateral_value(UInt256 collateral, UInt256 oracle);
 
 /// Открытие виртуальной позиции на блоке начала с учётом условий обмена и газа.
 Position open_position(EventSource&, const BlockRef&, const MarketObservation&, const RunSettings&);
+
+/// Общая оценка риска в трёх режимах по известным на событии входам.
+std::optional<RiskAssessment> market_risk(EventSource&, const MarketObservation&, std::int64_t maturity,
+    const RunSettings&, const Position&, const Event&, const std::optional<ExitQuote>&,
+    std::optional<MarketForecast> forecast = {});
 
 /// Расчёт границ и объёмов операции при линейном оракуле.
 std::optional<RiskAssessment> linear_risk(MarketHistory&, const RunSettings&,

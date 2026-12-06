@@ -88,6 +88,14 @@ std::optional<MarketObservation> MarketHistory::observation(const BlockRef& ref)
     const auto discount = o.discount_wad * UInt256(remaining) / UInt256(kYear);
     if (discount >= kWad || o.oracle == 0 || o.redemption_den == 0 ||
         o.base_price * (kWad-discount) / kWad != o.oracle) return {};
+    // Таблица присутствует в записях рынка с мета-оракулом. Источник сохраняет его таймер.
+    if (!data_.query("SELECT name FROM sqlite_master WHERE type='table' AND name='oracle_switch'").empty()) {
+        auto timer = data_.query("SELECT reserve_price,switch_at FROM oracle_switch WHERE hash=?", {ref.hash});
+        if (!timer.empty()) {
+            o.reserve_price = UInt256(field(timer[0],0));
+            o.switch_at = std::stoll(field(timer[0],1));
+        }
+    }
     return o;
 }
 std::optional<Event> MarketHistory::next() {
@@ -164,26 +172,52 @@ Position open_position(EventSource& source, const BlockRef& ref, const MarketObs
 }
 
 std::optional<RiskAssessment> linear_risk(MarketHistory& market, const RunSettings& settings,
-                                         const Position& p, const Event& e, const std::optional<ExitQuote>&) {
+                                         const Position& p, const Event& e, const std::optional<ExitQuote>& q) {
     // Наблюдение конца блока не было доступно при получении лога.
     if (e.kind == EventKind::log) return {};
     auto o = market.observation(e.block);
     if (!o) return {};
+    return market_risk(market,*o,market.maturity(),settings,p,e,q);
+}
+
+std::optional<RiskAssessment> market_risk(EventSource& market,const MarketObservation& obs,
+    std::int64_t maturity,const RunSettings& settings,const Position& p,const Event& e,
+    const std::optional<ExitQuote>&,std::optional<MarketForecast> forecast) {
+    const auto* o = &obs;
     const auto value = collateral_value(p.collateral,o->oracle);
     if (value == 0) return {};
     const double v = real(value), debt = real(p.debt);
     RiskAssessment r;
     r.ltv = debt / v; r.target = settings.target;
-    r.upper = linear_upper_ltv(real(o->lltv_wad)/1e18,settings.depeg,borrow_growth(o->stress_rate,o->switch_seconds));
+    const auto threshold = real(o->lltv_wad) / 1e18;
+    if (threshold <= 0 || threshold >= 1) return {};
+    if (debt > 0) {
+        r.health_factor = threshold / r.ltv;
+        r.debt_growth_to_liquidation = *r.health_factor - 1;
+    }
+    r.price_drop_to_liquidation = 1 - r.ltv / threshold;
+    r.probability_available = forecast.has_value();
+    if (forecast) {
+        r.upper = forecast->upper_ltv;
+        r.liquidation_probability = forecast->liquidation_probability;
+    } else r.upper = linear_upper_ltv(real(o->lltv_wad)/1e18,settings.depeg,borrow_growth(o->stress_rate,o->switch_seconds));
     const double equity = v + real(p.cash) - debt;
     r.lower = equity > 0 ? lower_ltv(r.target,equity,real(o->rebalance_cost),o->pt_yield,o->borrow_apr,.25) : 0;
     const auto target = std::min(r.target,r.upper);
-    if (r.ltv > r.upper && target < 1) {
+    auto constraint_price = o->oracle;
+    if (o->reserve_price && o->switch_at) {
+        const auto reserve_value = collateral_value(p.collateral,*o->reserve_price);
+        if (reserve_value == 0) return {};
+        r.reserve_ltv = debt / real(reserve_value);
+        r.switch_seconds_left = std::max<std::int64_t>(0,*o->switch_at-e.block.timestamp);
+        constraint_price = std::min(constraint_price,*o->reserve_price);
+    }
+    if ((r.ltv > r.upper || r.reserve_ltv.value_or(0) > r.upper) && target < 1) {
         // Ищем минимальную продажу, при которой выручка и свободные USDC покрывают
         // погашение до цели по остаткам долга и залога. Монотонность нужна для данного пула.
         const UInt256 fixed = o->costs.gas + o->costs.protocol_fee;
         auto amounts = [&](const UInt256& sold) -> std::optional<UInt256> {
-            auto new_value = collateral_value(p.collateral-sold,o->oracle);
+            auto new_value = collateral_value(p.collateral-sold,constraint_price);
             auto target_debt = quantize(real(new_value)*target);
             auto repay = target_debt < p.debt ? p.debt-target_debt : UInt256{};
             auto base = market.quote({e.block,ExchangeLeg::pt_to_base,sold}).amount_out;
@@ -204,7 +238,7 @@ std::optional<RiskAssessment> linear_risk(MarketHistory& market, const RunSettin
     auto redeem = p.collateral * o->redemption_num / o->redemption_den;
     auto proceeds = market.quote({e.block,ExchangeLeg::base_to_usdc,redeem}).amount_out;
     auto grown = quantize(debt * borrow_growth(o->debt_rate,
-        std::max<std::int64_t>(0,market.maturity()-e.block.timestamp)),true);
+        std::max<std::int64_t>(0,maturity-e.block.timestamp)),true);
     auto due = grown + o->costs.gas + o->costs.protocol_fee;
     if (proceeds && *proceeds >= due) r.hold_usdc = *proceeds-due;
     return r;
