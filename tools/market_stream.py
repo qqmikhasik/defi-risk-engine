@@ -1,0 +1,422 @@
+#!/usr/bin/env python3
+"""Сетевой источник Ethereum и запись доставки (FR-DATA-01…03/07/08, FR-MODE-02…04/07)."""
+
+import argparse
+from collections import deque
+from dataclasses import dataclass
+import hashlib
+import json
+from pathlib import Path
+import signal
+import sys
+import time
+import urllib.error
+
+from protocol_snapshot import MORPHO, Rpc, ZERO, hex_input, snapshot
+
+
+READ_METHODS = {
+    "eth_chainId", "eth_getBlockByNumber", "eth_getLogs", "eth_call", "eth_getCode",
+}
+RPC_ERRORS = (OSError, TimeoutError, urllib.error.URLError, ValueError, TypeError, KeyError)
+MISSING = "-"
+
+
+class ReadOnlyRpc(Rpc):
+    def read(self, method, params):
+        if method not in READ_METHODS:
+            raise ValueError("Метод RPC отсутствует в интерфейсе чтения Ethereum")
+        return super().read(method, params)
+
+
+@dataclass(frozen=True)
+class Header:
+    number: int
+    hash: str
+    parent: str
+    timestamp: int
+
+    @classmethod
+    def from_response(cls, result):
+        return cls(int(result["number"], 16), hex_input(result["hash"], 32),
+                   hex_input(result["parentHash"], 32), int(result["timestamp"], 16))
+
+
+@dataclass
+class Delivery:
+    kind: str
+    header: Header
+    issue: str = "none"
+    ancestor: str = ""
+    index: int | None = None
+    observation: dict | None = None
+    parent_timestamp: int | None = None
+    log: dict | None = None
+
+
+class DivergentBranch(ValueError):
+    pass
+
+
+class BlockStream:
+    """Принимает блок целиком после чтения привязанных к хешу логов и снимка."""
+
+    def __init__(self, nodes, market, account, read_snapshot=snapshot):
+        self.nodes = nodes
+        self.market = hex_input(market, 32)
+        self.account = hex_input(account, 20)
+        self.read_snapshot = read_snapshot
+        self.source = None
+        self.queued = deque()
+        self.paused = None
+        self.unknown_ancestor = False
+        self.accepted = {}
+        self.observations = {}
+        self.quotes = {}
+        self.astate = None
+
+        for index, node in enumerate(nodes):
+            try:
+                if int(node.read("eth_chainId", []), 16) != 1:
+                    continue
+                head = self._header(node, "latest")
+                initial = self._observe(node, head)
+                self.source = index
+                self.astate = self.initial = Delivery("start", head, observation=initial)
+                self.accepted[head.number] = head
+                self.observations[head.hash] = initial
+                break
+            except RPC_ERRORS:
+                continue
+        else:
+            raise ValueError("Нет доступного начального снимка выбранного рынка Ethereum")
+
+    @staticmethod
+    def _header(node, number):
+        header = Header.from_response(node.read("eth_getBlockByNumber", [number, False]))
+        if number != "latest" and header.number != int(number, 16):
+            raise DivergentBranch("Получен заголовок другой высоты")
+        return header
+
+    def _observe(self, node, header):
+        result = self.read_snapshot(node, self.market, self.account, header.number)
+        if result["block_hash"] != header.hash:
+            raise DivergentBranch("Снимок относится к другому хешу блока")
+        return result
+
+    def _logs(self, node, header, observation):
+        addresses = [MORPHO, observation["oracle"]]
+        addresses.extend(observation[name] for name in ("pendle_market", "base_feed")
+                         if observation.get(name))
+        entries = node.read("eth_getLogs", [{"blockHash": header.hash, "address": addresses}])
+        unique = {}
+        for log in entries:
+            if (log.get("removed", False) or hex_input(log["blockHash"], 32) != header.hash or
+                    int(log["blockNumber"], 16) != header.number):
+                raise DivergentBranch("Получен лог из другого блока")
+            address = hex_input(log["address"], 20)
+            if address not in addresses:
+                raise DivergentBranch("Получен лог контракта вне фильтра")
+            if address == MORPHO and self.market not in [topic.lower() for topic in log["topics"][1:]]:
+                continue
+            index = int(log["logIndex"], 16)
+            if index in unique and log != unique[index]:
+                raise DivergentBranch("У одного индекса лога разные значения")
+            unique.setdefault(index, log)
+        return unique
+
+    def _heads(self):
+        heads = {}
+        for index, node in enumerate(self.nodes):
+            try:
+                if index != self.source and int(node.read("eth_chainId", []), 16) != 1:
+                    continue
+                heads[index] = self._header(node, "latest")
+            except RPC_ERRORS:
+                continue
+        return heads
+
+    def _interrupt(self, issue):
+        if self.paused != issue:
+            self.paused = issue
+            return Delivery("interrupted", self.astate.header, issue=issue)
+        return None
+
+    def _resolve_fork(self, node, head):
+        candidates = (number for number in reversed(self.accepted) if number <= head.number)
+        common = next((number for number in candidates
+                       if self._header(node, hex(number)).hash == self.accepted[number].hash), None)
+        self.paused = "reorganization"
+        if common is None:
+            self.unknown_ancestor = True
+            return Delivery("reorg", head, issue=self.paused)
+        ancestor = self.accepted[common]
+        stale_numbers = [number for number in self.accepted if number > common]
+        for number in stale_numbers:
+            self.accepted.pop(number)
+        self.astate = Delivery("end_block", ancestor, observation=self.observations[ancestor.hash])
+        return Delivery("reorg", head, issue=self.paused, ancestor=ancestor.hash)
+
+    def _advance(self, node, header):
+        parent = self.astate.header
+        if header.parent != parent.hash:
+            raise DivergentBranch("Родитель нового блока расходится с принятой цепочкой")
+        observation = self._observe(node, header)
+        logs = self._logs(node, header, observation)
+        self.queued.extend(Delivery("log", header, index=index, log=log)
+                           for index, log in logs.items())
+        self.astate = Delivery("end_block", header, observation=observation,
+                               parent_timestamp=parent.timestamp)
+        self.accepted[header.number] = header
+        self.observations[header.hash] = observation
+        self.queued.append(self.astate)
+        return self.queued.popleft()
+
+    def next(self):
+        if self.queued:
+            return self.queued.popleft()
+        while True:
+            if self.unknown_ancestor:
+                time.sleep(2)
+                continue
+            heads = self._heads()
+            if not heads:
+                failure = self._interrupt("disconnected")
+            else:
+                best = max(head.number for head in heads.values())
+                contenders = [index for index, head in heads.items() if head.number == best]
+                if len({heads[index].hash for index in contenders}) > 1:
+                    failure = self._interrupt("node_disagreement")
+                elif best < self.astate.header.number:
+                    failure = self._interrupt("lagging_node")
+                else:
+                    chosen = self.source if self.source in contenders else contenders[0]
+                    failure = self._next_on_node(chosen, heads[chosen])
+            if failure:
+                return failure
+            time.sleep(2)
+
+    def _next_on_node(self, chosen, head):
+        old_source = self.source
+        self.source = chosen
+        node = self.nodes[chosen]
+        if old_source != chosen and self.paused is None:
+            return self._interrupt("lagging_node" if self._is_readable(old_source) else "disconnected")
+
+        accepted = self.astate.header
+        try:
+            if self._header(node, hex(accepted.number)).hash != accepted.hash:
+                return self._resolve_fork(node, head)
+            if head.number > accepted.number + 1 and self.paused is None:
+                return self._interrupt("stale_data")
+            if head.number > accepted.number:
+                next_head = head if head.number == accepted.number + 1 else self._header(
+                    node, hex(accepted.number + 1))
+                return self._advance(node, next_head)
+            if self.paused is not None:
+                self.paused = None
+                return Delivery("recovered", accepted, observation=self.astate.observation)
+        except DivergentBranch:
+            return self._interrupt("reorganization")
+        except RPC_ERRORS:
+            self.source = chosen
+            return self._interrupt("disconnected")
+        return None
+
+    def _is_readable(self, index):
+        try:
+            self._header(self.nodes[index], "latest")
+            return True
+        except RPC_ERRORS:
+            return False
+
+    def quote_leg(self, block_hash, leg, amount):
+        key = (block_hash, leg, amount)
+        if key in self.quotes:
+            return self.quotes[key]
+        observation = self.observations.get(block_hash)
+        if observation is None or not observation.get("pendle_market"):
+            return [MISSING, MISSING, "0"]
+        try:
+            from protocol_quotes import quote_leg
+            quote = quote_leg(self.nodes[self.source], block_hash, observation["pendle_market"],
+                              leg, int(amount))
+        except (ImportError, *RPC_ERRORS):
+            return [MISSING, MISSING, "0"]
+        result = [field(quote.get("amount_out")), field(quote.get("oracle_amount_out")),
+                  "1" if quote.get("pool_missing") else "0"]
+        self.quotes[key] = result
+        return result
+
+    def previous_quote(self, block_hash, leg, amount):
+        active = next((block for block in self.accepted.values() if block.hash == block_hash), None)
+        if active is None:
+            return [MISSING]
+        for number, prior in reversed(self.accepted.items()):
+            if number >= active.number:
+                continue
+            recorded = self.quotes.get((prior.hash, leg, amount))
+            if recorded and recorded[0] != MISSING and recorded[1] != MISSING:
+                return [*header_fields(prior), *recorded[:2]]
+        return [MISSING]
+
+
+def encode(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n"
+
+
+class Recorder:
+    """Фиксирует только полностью обработанные C++ циклом запросы."""
+
+    def __init__(self, path):
+        self.file = path.open("xb") if path else None
+        self.digest = hashlib.sha256()
+        self.staged = []
+        self._write(encode({"schema": 1}))
+
+    def _write(self, line):
+        if self.file:
+            self.file.write(line)
+            self.digest.update(line)
+
+    def stage(self, request, reply):
+        if self.file:
+            self.staged.append(encode([request, reply]))
+
+    def accept(self):
+        if self.file:
+            for line in self.staged:
+                self._write(line)
+            self.file.flush()
+            self.staged.clear()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, kind, value, traceback):
+        if self.file:
+            with self.file:
+                self.file.write(encode({"sha256": self.digest.hexdigest()}))
+
+
+class Replay:
+    """Проверяет запись целиком до передачи первого события и возвращает её порядок."""
+
+    def __init__(self, path):
+        lines = path.read_bytes().splitlines(keepends=True)
+        if len(lines) < 3 or json.loads(lines[0]) != {"schema": 1}:
+            raise ValueError("Неподдерживаемая схема записи сети")
+        digest = hashlib.sha256(b"".join(lines[:-1])).hexdigest()
+        if json.loads(lines[-1]) != {"sha256": digest}:
+            raise ValueError("SHA-256 записи сети не совпадает с её содержимым")
+        self.digest = digest
+        self.rows = iter(json.loads(line) for line in lines[1:-1])
+
+    def respond(self, request):
+        if request == ["ACCEPT"]:
+            return ["ACCEPTED"]
+        recorded = next(self.rows, None)
+        if recorded is None and request == ["NEXT"]:
+            return ["EOF"]
+        if recorded is None or request != recorded[0]:
+            raise ValueError("Порядок запросов расходится с записью. Проверьте настройки прогона")
+        return recorded[1]
+
+
+def field(value):
+    return MISSING if value is None else str(value)
+
+
+def header_fields(header):
+    return [str(header.number), header.hash, header.parent, str(header.timestamp)]
+
+
+OBSERVATION_FIELDS = (
+    "loan_token", "collateral_token", "oracle_type", "oracle_price", "collateral", "borrow_shares",
+    "total_borrow_assets", "total_borrow_shares", "last_update", "borrow_rate_wad", "lltv_wad",
+    "expiry", "twap_seconds", "pendle_market", "feed_updated_at",
+)
+
+
+def wire_event(event):
+    log = event.log or {}
+    return ["EVENT", event.kind, *header_fields(event.header), event.issue, field(event.ancestor or None),
+            field(event.index), field(event.parent_timestamp), field(log.get("address")),
+            ",".join(log.get("topics", [])) or MISSING, field(log.get("data")),
+            *(field((event.observation or {}).get(key)) for key in OBSERVATION_FIELDS)]
+
+
+def records_from_stdin():
+    for line in sys.stdin:
+        words = line.removesuffix("\n").split("\t")
+        if words == ["STOP"]:
+            return
+        yield words
+
+
+def reply_to_stdout(words):
+    if any("\t" in word or "\n" in word or "\r" in word for word in words):
+        raise ValueError("Ответ источника содержит недопустимый разделитель")
+    print("\t".join(words), flush=True)
+
+
+def serve_live(options):
+    stream = None
+    with Recorder(options.record) as recording:
+        for request in records_from_stdin():
+            if request[0] == "INIT" and len(request) >= 5 and stream is None:
+                nodes = [ReadOnlyRpc(url) for url in request[4:]]
+                stream = BlockStream(nodes, request[2], request[3] if request[1] == "live" else ZERO)
+                response = wire_event(stream.initial)
+                # Секреты доступа к узлу никогда не входят в запись.
+                request = ["INIT"]
+            elif request == ["ACCEPT"]:
+                recording.accept()
+                reply_to_stdout(["ACCEPTED"])
+                continue
+            elif stream is None:
+                raise ValueError("Источник Ethereum не инициализирован")
+            elif request == ["NEXT"]:
+                response = wire_event(stream.next())
+            elif len(request) == 4 and request[0] == "QUOTE":
+                response = ["QUOTE", *stream.quote_leg(*request[1:])]
+            elif len(request) == 4 and request[0] == "PRIOR":
+                response = ["PRIOR", *stream.previous_quote(*request[1:])]
+            else:
+                raise ValueError("Неизвестный запрос к источнику")
+            recording.stage(request, response)
+            reply_to_stdout(response)
+
+
+def serve_replay(path):
+    replay = Replay(path)
+    for request in records_from_stdin():
+        reply_to_stdout(replay.respond(request))
+
+
+def terminate(_signal_number, _frame):
+    raise KeyboardInterrupt
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--record", type=Path)
+    mode.add_argument("--replay", type=Path)
+    options = parser.parse_args()
+    signal.signal(signal.SIGTERM, terminate)
+    try:
+        if options.replay:
+            serve_replay(options.replay)
+        else:
+            serve_live(options)
+    except (KeyboardInterrupt, BrokenPipeError):
+        return 0
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        print(f"Ошибка источника рынка: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
