@@ -12,7 +12,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # Предупреждения для собственного кода; на зависимости не распространяются.
 set(DRE_WARNINGS -Wall -Wextra -Wpedantic)
 
-add_library(defi_risk_core src/morpho_position.cpp)
+add_library(defi_risk_core src/morpho_position.cpp src/risk_corridor.cpp)
 target_include_directories(defi_risk_core PUBLIC src)
 target_compile_options(defi_risk_core PRIVATE ${DRE_WARNINGS})
 

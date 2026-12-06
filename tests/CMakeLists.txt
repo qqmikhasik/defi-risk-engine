@@ -9,7 +9,7 @@ set(BUILD_GMOCK OFF)
 set(INSTALL_GTEST OFF)
 FetchContent_MakeAvailable(googletest)
 
-add_executable(morpho_position_test morpho_position_test.cpp)
+add_executable(morpho_position_test morpho_position_test.cpp risk_corridor_test.cpp)
 target_link_libraries(morpho_position_test PRIVATE defi_risk_core GTest::gtest_main)
 target_compile_options(morpho_position_test PRIVATE ${DRE_WARNINGS})
 
