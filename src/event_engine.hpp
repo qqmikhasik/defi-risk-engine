@@ -1,0 +1,370 @@
+/// @file
+/// @brief Событийный цикл и исполнение (FR-MODE-04, FR-MODE-06…07, FR-DATA-07,
+/// FR-DEC-01, FR-DEC-04…05, FR-EXEC-01…03, FR-POS-06, FR-POS-11, FR-OUT-03).
+
+#pragma once
+
+#include "protocol_uint.hpp"
+
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+namespace defi_risk {
+
+/// @brief Ссылка на блок одной выбранной при запуске сети.
+struct BlockRef {
+    std::uint64_t number{};    ///< Высота.
+    std::string hash;          ///< Хеш блока.
+    std::string parent_hash;   ///< Хеш родительского блока.
+    std::int64_t timestamp{};  ///< Время блока в секундах Unix.
+
+    /// @brief Сравнивает все поля заголовка.
+    bool operator==(const BlockRef&) const = default;
+};
+
+/// @brief Балансы позиции в минимальных единицах соответствующих токенов.
+struct Position {
+    UInt256 collateral;  ///< PT в залоге.
+    UInt256 debt;        ///< Долг в USDC.
+    UInt256 cash;        ///< Свободные USDC.
+    bool open{true};     ///< Позиция открыта.
+
+    /// @brief Сравнивает балансы и признак открытой позиции.
+    bool operator==(const Position&) const = default;
+};
+
+/// @brief Состав расходов в минимальных единицах USDC.
+struct Costs {
+    UInt256 protocol_fee;  ///< Протокольная комиссия.
+    UInt256 gas;           ///< Фактическая стоимость газа.
+    UInt256 slippage;      ///< Потери от проскальзывания, уже учтённые в котировке.
+
+    /// @brief Сравнивает расходы по каждой составляющей.
+    bool operator==(const Costs&) const = default;
+};
+
+/// @brief Назначение входной записи.
+enum class EventKind {
+    log,          ///< Лог контракта, доступный до окончания блока.
+    end_block,    ///< Блок завершён, состав логов проверен.
+    interrupted,  ///< Данные потеряли актуальность.
+    recovered,    ///< На указанном завершённом блоке актуальность подтверждена.
+    reorg,        ///< Источник подтвердил смену ветви.
+};
+
+/// @brief Причина приостановки или предупреждения о данных.
+enum class DataIssue {
+    none,               ///< Входные данные пригодны.
+    disconnected,       ///< Потеря связи.
+    stale_data,         ///< Устарели собственные данные.
+    lagging_node,       ///< Узел отстаёт от сети.
+    node_disagreement,  ///< Узлы расходятся в ответах.
+    reorganization,     ///< Замена канонической ветви.
+    stale_oracle_feed,  ///< Протокол использует устаревшее значение фида.
+    missing_data,       ///< Нет обязательного входного значения.
+};
+
+/// @brief Запись источника в порядке, предусмотренном для данного прогона.
+struct Event {
+    EventKind kind{EventKind::end_block};  ///< Вид записи.
+    std::uint64_t sequence{};             ///< Уникальный последовательный номер доставки.
+    BlockRef block;                       ///< Блок записи или последняя известная вершина.
+    std::optional<std::uint64_t> log_index;  ///< Индекс лога, если запись содержит лог.
+    DataIssue issue{DataIssue::none};        ///< Причина предупреждения или паузы.
+    std::string common_ancestor;            ///< Хеш общего блока для reorg.
+    UInt256 accrued_debt;                    ///< Прирост долга на событии.
+    UInt256 liquidated_debt;                 ///< Долг, погашенный ликвидатором.
+    UInt256 seized_collateral;              ///< Залог, изъятый ликвидатором.
+    bool fully_liquidated{false};            ///< При ликвидации протокол закрыл позицию.
+    bool matured{false};                     ///< Срок PT наступил.
+    std::optional<Position> observed_position;  ///< Фактическая позиция live.
+    Costs costs;                                ///< Расходы операции на текущем блоке.
+};
+
+/// @brief Направление обмена в выбранном рынке, включая выкуп PT.
+enum class ExchangeLeg {
+    pt_to_base,    ///< Продажа PT за базовый токен.
+    base_to_usdc,  ///< Продажа базового токена за USDC.
+    usdc_to_base,  ///< Покупка базового токена за USDC.
+    base_to_pt,    ///< Покупка PT за базовый токен.
+    redeem_pt,     ///< Выкуп PT, номинал пересчитан в базовый токен.
+};
+
+/// @brief Запрос количества выходного токена в минимальных единицах.
+struct QuoteRequest {
+    BlockRef block;       ///< Блок с зафиксированным состоянием пула или выкупа.
+    ExchangeLeg leg;      ///< Пара и направление операции в выбранном рынке.
+    UInt256 amount_in;    ///< Полный требуемый объём входного токена.
+};
+
+/// @brief Ответ для указанного блока и объёма.
+struct QuoteResponse {
+    std::optional<UInt256> amount_out;         ///< Результат крупнейшего пула или выкупа.
+    std::optional<UInt256> oracle_amount_out;  ///< Оценка выхода по оракулу на том же блоке.
+    bool pool_missing{false};                 ///< Пул отсутствует, допустим поиск скидки.
+};
+
+/// @brief Последняя пригодная котировка принятой ветви строго до запрошенного блока.
+struct HistoricalQuote {
+    BlockRef block;             ///< Блок сравнения.
+    UInt256 pool_amount_out;    ///< Выход по крупнейшему пулу.
+    UInt256 oracle_amount_out;  ///< Выход по оракулу для того же объёма.
+};
+
+/// @brief Источник событий и данных для обоих обменов FR-EXEC-03.
+class EventSource {
+public:
+    /// @brief Освобождает ресурсы конкретного источника.
+    virtual ~EventSource() = default;
+
+    /// @brief Следующее входное событие, либо конец потока.
+    virtual std::optional<Event> next() = 0;
+
+    /// @brief Котировка или выкуп для запрошенных блока, направления и объёма.
+    virtual QuoteResponse quote(const QuoteRequest& request) = 0;
+
+    /// @brief Последняя котировка принятой ветви для запрошенного направления и объёма.
+    virtual std::optional<HistoricalQuote> previous_quote(const QuoteRequest& request) = 0;
+};
+
+/// @brief Исходные величины скидки, использованной вместо отсутствующего пула.
+struct QuoteFallback {
+    ExchangeLeg leg;         ///< Пара, для которой отсутствовал пул.
+    UInt256 amount_in;       ///< Объём входного токена.
+    HistoricalQuote prior;   ///< Блок сравнения и оба исторических количества.
+    UInt256 oracle_now;      ///< Текущий выход по оракулу.
+    UInt256 amount_out;      ///< Окончательное количество с учётом скидки.
+};
+
+/// @brief Результат двух последовательных обменов.
+struct ExitQuote {
+    UInt256 base_amount;                   ///< Базовый токен после продажи или выкупа PT.
+    UInt256 usdc_amount;                   ///< USDC после второго обмена.
+    std::vector<QuoteFallback> fallbacks;  ///< Применённые допущения о скидке.
+};
+
+/// @brief Данные для проверки условий решения.
+struct RiskAssessment {
+    double ltv{};                       ///< Фактический LTV по оракулу.
+    double lower{};                     ///< Нижняя граница коридора.
+    double upper{};                     ///< Верхняя граница коридора.
+    double target{};                    ///< Целевой LTV из настроек.
+    double liquidation_probability{};  ///< Оценка вероятности ликвидации.
+    std::optional<UInt256> hold_usdc;   ///< Оценка остатка в USDC в погашение.
+    std::optional<UInt256> reduce_debt;        ///< Объём погашаемого долга.
+    std::optional<UInt256> reduce_collateral;  ///< Объём реализуемого PT.
+    std::optional<UInt256> increase_debt;       ///< Объём дополнительного займа.
+};
+
+/// @brief Расчёт риска для актуальной позиции и данных, доступных на данном событии.
+using RiskEvaluator =
+    std::function<std::optional<RiskAssessment>(const Position&, const Event&,
+                                                const std::optional<ExitQuote>&)>;
+
+/// @brief Возможные решения по открытой позиции.
+enum class Action {
+    hold,             ///< Держать.
+    reduce_leverage,  ///< Сократить плечо.
+    increase_leverage,  ///< Нарастить плечо.
+    close,              ///< Закрыть досрочно.
+};
+
+/// @brief Проверяемое объяснение выбранного решения.
+struct Decision {
+    Action action{Action::hold};        ///< Выбранное действие.
+    std::string reason;                 ///< Условие FR-DEC-01 или основания удержания.
+    RiskAssessment risk;                ///< Значения проверенных показателей.
+    double effective_target{};         ///< Меньшее из целевого LTV и верхней границы.
+    std::optional<UInt256> exit_usdc;   ///< Остаток при досрочном выходе.
+    UInt256 debt_amount;                ///< Объём изменения долга в USDC.
+    UInt256 collateral_amount;          ///< Объём реализации залога в PT.
+    Costs costs;                        ///< Расходы, известные на блоке решения.
+};
+
+/// @brief Неизменяемое намерение на следующий блок.
+struct Order {
+    std::uint64_t origin_sequence{};    ///< Номер записи с исходным решением.
+    BlockRef decision_block;            ///< Блок N.
+    Action action;                      ///< Действие из исходного решения.
+    UInt256 debt_amount;                ///< Исходный объём долга, если применим.
+    UInt256 collateral_amount;          ///< Исходный объём PT, если применим.
+};
+
+/// @brief Итог перехода позиции или приказа.
+enum class OperationKind {
+    executed,         ///< Приказ исполнен.
+    cancelled,        ///< Приказ отменён.
+    unfilled,         ///< Набор завершён на блоке решения.
+    liquidation,      ///< Позиция ликвидирована полностью или частично.
+    redemption,       ///< Позиция закрыта выкупом PT.
+    orphaned_order,   ///< Приказ сформирован на отброшенной ветви.
+};
+
+/// @brief Исход, пригодный для отражения в журнале и агрегации.
+struct Operation {
+    OperationKind kind;              ///< Вид операции или исхода.
+    std::optional<Order> order;      ///< Исходный приказ, если операция его исполняет.
+    Position before;                 ///< Балансы до операции.
+    Position after;                  ///< Балансы после операции.
+    Costs costs;                     ///< Расходы данной операции.
+    std::optional<ExitQuote> quote;   ///< Котировки, использованные в операции.
+    std::string reason;               ///< Причина отмены или описание операции.
+};
+
+/// @brief Способ передачи решения к исполнению.
+struct ExecutionDecision {
+    std::optional<Order> order;   ///< Приказ для имитатора.
+    std::string recommendation;   ///< Текст для live.
+};
+
+/// @brief Общая граница имитации и рекомендаций.
+class Execution {
+public:
+    /// @brief Освобождает ресурсы конкретного исполнителя.
+    virtual ~Execution() = default;
+
+    /// @brief Режим модели может использовать наблюдавшуюся скидку к оракулу.
+    virtual bool allows_quote_fallback() const = 0;
+
+    /// @brief Принимает решение и при необходимости формирует приказ или рекомендацию.
+    virtual ExecutionDecision on_decision(const Event& event, const Decision& decision) const = 0;
+
+    /// @brief Проверяет и моделирует исход приказа на блоке исполнения.
+    virtual Operation execute(EventSource& source, const Event& event, const Position& position,
+                              const Order& order) const = 0;
+
+    /// @brief Моделирует закрытие выкупом PT, если исполнитель ведёт виртуальную позицию.
+    virtual std::optional<Operation> redeem(EventSource& source, const Event& event,
+                                            const Position& position) const = 0;
+};
+
+/// @brief Исполняет виртуальные приказы и моделирует погашение PT.
+class SimulatedExecution final : public Execution {
+public:
+    /// @brief Разрешает скидку к оракулу по FR-EXEC-03.
+    bool allows_quote_fallback() const override;
+    /// @brief Формирует приказ по последнему решению завершённого блока.
+    ExecutionDecision on_decision(const Event& event, const Decision& decision) const override;
+    /// @brief Проверяет объём и учитывает необходимые обмены и расходы.
+    Operation execute(EventSource& source, const Event& event, const Position& position,
+                      const Order& order) const override;
+    /// @brief Закрывает позицию номинальным выкупом PT и обменом в USDC.
+    std::optional<Operation> redeem(EventSource& source, const Event& event,
+                                    const Position& position) const override;
+};
+
+/// @brief Формирует рекомендации для фактической позиции пользователя.
+class RecommendationExecution final : public Execution {
+public:
+    /// @brief Названия площадки и токена для вывода рекомендаций.
+    explicit RecommendationExecution(std::string venue, std::string token = "USDC");
+    /// @brief Использует только подтверждённые котировки пулов.
+    bool allows_quote_fallback() const override;
+    /// @brief Выводит рекомендацию с действием и объёмом при изменении позиции.
+    ExecutionDecision on_decision(const Event& event, const Decision& decision) const override;
+    /// @brief Сообщает об ошибке при попытке исполнить приказ в режиме рекомендаций.
+    Operation execute(EventSource& source, const Event& event, const Position& position,
+                      const Order& order) const override;
+    /// @brief Погашение фактической позиции отслеживается по источнику.
+    std::optional<Operation> redeem(EventSource& source, const Event& event,
+                                    const Position& position) const override;
+
+private:
+    std::string venue_;
+    std::string token_;
+};
+
+/// @brief Статус обработки записи источника.
+enum class EventStatus {
+    applied,          ///< Событие обработано.
+    duplicate,        ///< Блок или лог уже обработан.
+    paused,           ///< Решение приостановлено из-за качества данных.
+    deferred,         ///< Для решения ожидается конец блока.
+    rolled_back,      ///< Отменена отброшенная ветвь.
+    stream_ended,     ///< Вход закончился с ожидающим приказом.
+};
+
+/// @brief Единая запись для журнала, консоли и отчёта.
+struct EventResult {
+    Event event;                             ///< Входное событие.
+    EventStatus status{EventStatus::applied};  ///< Статус обработки.
+    Position position;                       ///< Итоговые балансы.
+    Costs cumulative_costs;                  ///< Расходы принятой ветви.
+    std::optional<Decision> decision;        ///< Решение, если принято.
+    std::optional<Order> created_order;      ///< Новый приказ, если сформирован.
+    std::optional<Order> pending_order;      ///< Приказ, ожидающий следующего блока.
+    std::vector<Operation> operations;        ///< Итоги приказов и учтённые операции.
+    std::vector<std::uint64_t> invalidated;   ///< Номера записей отброшенной ветви.
+    std::optional<ExitQuote> exit_quote;      ///< Котировка двух обменов на блоке решения.
+    std::optional<ExchangeLeg> unavailable_leg;  ///< Направление неподтверждённого обмена.
+    std::string recommendation;                 ///< Рекомендация live.
+    std::string reason;                         ///< Основание паузы или предупреждения.
+};
+
+/// @brief Получатель единой записи результата.
+using ResultSink = std::function<void(const EventResult&)>;
+
+/// @brief Проверка сигнала остановки до чтения очередной записи.
+using StopRequested = std::function<bool()>;
+
+/// @brief Владелец состояния позиции, ожидающего приказа и канонической истории.
+class EventEngine {
+public:
+    /// @brief Создаёт цикл на заданном исходном состоянии и, если известен, блоке снимка.
+    EventEngine(EventSource& source, Execution& execution, RiskEvaluator evaluate,
+                Position initial, std::optional<BlockRef> initial_block = std::nullopt);
+
+    /// @brief Обрабатывает одну запись и возвращает её результат.
+    EventResult process(const Event& event);
+
+    /// @brief Обрабатывает поток до конца или до запроса остановки.
+    void run(const ResultSink& sink, const StopRequested& stop_requested = {});
+
+    /// @brief Фиксирует ожидающий приказ при естественном окончании набора.
+    std::optional<EventResult> finish();
+
+    /// @brief Последнее состояние принятой ветви.
+    const Position& position() const;
+
+private:
+    struct State {
+        Position position;
+        Costs costs;
+        std::optional<Order> pending;
+        DataIssue issue{DataIssue::none};
+        bool maturing{false};
+    };
+
+    struct BlockProgress {
+        BlockRef block;
+        std::set<std::uint64_t> log_indices;
+        std::vector<std::uint64_t> sequences;
+    };
+
+    struct Checkpoint {
+        BlockProgress progress;
+        State state;
+        std::optional<Order> created;
+    };
+
+    void apply_market(const Event& event, State& state, EventResult& result) const;
+    void settle(const Event& event, State& state, EventResult& result) const;
+    void decide(const Event& event, State& state, EventResult& result) const;
+    void roll_back(const Event& event, EventResult& result);
+    void populate(const State& state, EventResult& result) const;
+
+    EventSource& source_;
+    Execution& execution_;
+    RiskEvaluator evaluate_;
+    State state_;
+    std::optional<BlockProgress> active_;
+    std::vector<Checkpoint> checkpoints_;
+    bool continuity_known_{true};
+    bool finished_{false};
+};
+
+}  // namespace defi_risk
