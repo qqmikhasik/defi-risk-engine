@@ -4,6 +4,29 @@
 #include <gtest/gtest.h>
 
 namespace defi_risk {
+TEST(Backtest, PartialSaleCanRecoverWhenSellingEverythingCannot) {
+    class ShallowPool final : public EventSource {
+    public:
+        std::optional<Event> next() override { return {}; }
+        std::optional<HistoricalQuote> previous_quote(const QuoteRequest&) override { return {}; }
+        QuoteResponse quote(const QuoteRequest& q) override {
+            return {q.leg==ExchangeLeg::pt_to_base ? std::min(q.amount_in,UInt256{40}) : q.amount_in,{},false};
+        }
+    } pool;
+    const auto s=read_settings(DRE_EXAMPLE_DIR "/control.conf");
+    auto settings=s;
+    settings.target=.75;
+    Dataset db(s.dataset);
+    MarketHistory source(db,s);
+    Event event;
+    event.block=source.start();
+    auto o=source.observation(event.block).value();
+    auto risk=market_risk(pool,o,source.maturity(),settings,{100,80,0,true},event,{},MarketForecast{.76,.1});
+    ASSERT_TRUE(risk && risk->reduce_collateral && risk->reduce_debt);
+    EXPECT_EQ(*risk->reduce_collateral,20u);
+    EXPECT_EQ(*risk->reduce_debt,20u);
+}
+
 TEST(Backtest, ProtectsBothOracleValuationsWithSmallestSale) {
     const auto s=read_settings(DRE_EXAMPLE_DIR "/control.conf");
     Dataset db(s.dataset);
