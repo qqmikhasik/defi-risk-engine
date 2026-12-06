@@ -1,0 +1,83 @@
+/// @file
+/// @brief FR-MODE-01, 05, 06, FR-RISK-15, FR-OUT-02…04. Общий запуск backtest.
+#include "run_backtest.hpp"
+#include "market_history.hpp"
+#include "risk_corridor.hpp"
+#include "run_journal.hpp"
+#include <cerrno>
+#include <csignal>
+#include <iostream>
+#include <stdexcept>
+#include <unistd.h>
+
+namespace defi_risk {
+namespace {
+volatile std::sig_atomic_t stopping{};
+void request_stop(int) { stopping = 1; }
+bool allow_step() {
+    char input{};
+    while (!stop_requested()) {
+        auto count = ::read(STDIN_FILENO,&input,1);
+        if (count == 1 && input == '\n') return true;
+        if (count == 0) return false;
+        if (count < 0 && errno != EINTR) throw std::runtime_error("Ошибка пошагового ввода");
+    }
+    return false;
+}
+}
+void install_stop_signals() {
+    stopping = 0;
+    struct sigaction action{};
+    action.sa_handler = request_stop;
+    sigemptyset(&action.sa_mask);
+    if (sigaction(SIGINT,&action,nullptr) || sigaction(SIGTERM,&action,nullptr))
+        throw std::runtime_error("Не удалось установить обработчик сигнала");
+}
+bool stop_requested() { return stopping != 0; }
+
+int run_backtest(const RunSettings& settings, bool step) {
+    Dataset data(settings.dataset);
+    MarketHistory source(data,settings);
+    const auto start=source.start();
+    auto observation=source.observation(start);
+    if (!observation) throw std::invalid_argument("Неполные данные или расхождение цены оракула на стартовом блоке "
+                                                  + std::to_string(start.number));
+    auto p=open_position(source,start,*observation,settings);
+    JournalContext context;
+    context.network=data.meta("network"); context.dataset_version=data.version;
+    context.dataset_sha256=data.digest; context.start_block=start;
+    context.opening_costs=observation->costs; context.initial_position=p;
+    context.initial_oracle_value_of_collateral=collateral_value(p.collateral,observation->oracle);
+    RunJournal journal(settings,context);
+    ConsoleOutput console(std::cout,settings);
+    console.legend();
+    std::cout << "Фактор риска: рост долга и depeg. Верхняя граница LTV по сценарию:\n";
+    for (double x : {.01,.02,.05,.10})
+        std::cout << "depeg=" << x << " L_U=" << linear_upper_ltv(std::stod(observation->lltv_wad.str())/1e18,
+            x,borrow_growth(observation->stress_rate,observation->switch_seconds)) << '\n';
+    SimulatedExecution execution;
+    EventEngine engine(source,execution,[&](const Position& pos,const Event& event,const std::optional<ExitQuote>& q){
+        return linear_risk(source,settings,pos,event,q);
+    },p);
+    bool input_ended = false;
+    auto sink=[&](const EventResult& row){
+        std::optional<UInt256> value;
+        if (row.event.kind!=EventKind::log)
+            if (auto o=source.observation(row.event.block))
+                value=collateral_value(row.position.collateral,o->oracle);
+        journal.append(row,value);
+        console.append(row);
+        if (step) {
+            std::cout << "Событие " << row.event.sequence << " записано\n" << std::flush;
+            input_ended = !allow_step();
+        }
+    };
+    if (step) std::cout << "Enter: обработать одно событие\n" << std::flush;
+    if (step) input_ended = !allow_step();
+    engine.run(sink,[&]{ return stop_requested() || input_ended; });
+    auto report=journal.finish();
+    console.finish(report,engine.position());
+    write_report(std::cout,report);
+    return 0;
+}
+}

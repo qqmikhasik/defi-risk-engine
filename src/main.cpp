@@ -9,6 +9,7 @@
 #include <system_error>
 
 #include "morpho_position.hpp"
+#include "run_backtest.hpp"
 
 namespace {
 
@@ -32,6 +33,19 @@ std::optional<double> parse_number(std::string_view text) {
 /// @brief Точка входа: печатает LTV и health factor позиции, заданной аргументами.
 /// @return 0 при успехе, 1 при недопустимых величинах, 2 при неверных аргументах.
 int main(int argc, char* argv[]) {
+    if (argc >= 2 && std::string_view(argv[1]) == "--config") {
+        try {
+            if (argc != 3 && !(argc == 4 && std::string_view(argv[3]) == "--step"))
+                throw std::invalid_argument("Использование: defi-risk-engine --config <файл> [--step]");
+            const auto settings = defi_risk::read_settings(argv[2]);
+            defi_risk::install_stop_signals();
+            if (settings.mode == "backtest") return defi_risk::run_backtest(settings, argc == 4);
+            throw std::invalid_argument("Сетевой адаптер для этого режима ещё не подключён");
+        } catch (const std::exception& error) {
+            std::cerr << "Ошибка: " << error.what() << '\n';
+            return 1;
+        }
+    }
     if (argc != 5) {
         std::cerr << kUsage;
         return 2;
