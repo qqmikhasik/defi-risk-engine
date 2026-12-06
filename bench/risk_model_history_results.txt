@@ -1,0 +1,8 @@
+market=0x4339ffe2b7592dc783ed13cce310531ab366deac swaps=9226 twap_seconds=900 paths=200000 seed=7769179941912268833 training_origins=28 validation_origins=631
+window_days=1 mean_quantile_loss=6.64429762648e-05
+window_days=3 mean_quantile_loss=6.75893484568e-05
+window_days=7 mean_quantile_loss=4.62413897755e-05
+window_days=14 mean_quantile_loss=1.69210028577e-05
+selected_days=14
+q99 exceedances=15/631 expected=6.31 binomial_5_percent=incompatible
+q999 exceedances=5/631 expected=0.631 binomial_5_percent=incompatible

@@ -31,40 +31,47 @@ struct SyntheticCase {
     std::int64_t days_to_maturity;
     double previous_rate;
     double current_rate;
+    bool pareto = false;
 };
 
-double discount_at(double time, std::span<const double> jump_times, double window,
-                   double remaining, double current_rate, double jump) {
+struct SyntheticJump {
+    double timestamp;
+    double height;
+};
+
+double discount_at(double time, std::span<const SyntheticJump> jumps, double window,
+                   double remaining, double current_rate) {
     double average = current_rate;
-    for (const double timestamp : jump_times) {
-        average += jump * std::clamp((time - timestamp) / window, 0.0, 1.0);
+    for (const auto& jump : jumps) {
+        average += jump.height * std::clamp((time - jump.timestamp) / window, 0.0, 1.0);
     }
     return average * (remaining - time) / kYear;
 }
 
 // Условно при заданном числе сделок времена равномерны на горизонте.
 // В эталоне TWAP вычисляется непосредственно суммированием вкладов сделок.
-double reference_threshold(std::span<const double> jump_times, std::vector<double>& knots,
+double reference_threshold(std::span<const SyntheticJump> jumps, std::vector<double>& knots,
                            double window, double horizon, double remaining,
-                           double current_rate, double jump, double lltv) {
+                           double current_rate, double lltv) {
     knots.clear();
     knots.push_back(0.0);
     knots.push_back(horizon);
-    for (double timestamp : jump_times) {
-        knots.push_back(timestamp);
-        if (timestamp + window < horizon) {
-            knots.push_back(timestamp + window);
+    for (const auto& jump : jumps) {
+        knots.push_back(jump.timestamp);
+        if (jump.timestamp + window < horizon) {
+            knots.push_back(jump.timestamp + window);
         }
     }
     std::sort(knots.begin(), knots.end());
+    knots.erase(std::unique(knots.begin(), knots.end()), knots.end());
     const double initial_discount = current_rate * remaining / kYear;
     double longest_discount = initial_discount;
     double left = initial_discount;
     for (std::size_t i = 1; i < knots.size(); ++i) {
-        const double right = discount_at(knots[i], jump_times, window, remaining,
-                                         current_rate, jump);
-        const double middle = discount_at((knots[i] + knots[i - 1]) / 2, jump_times,
-                                          window, remaining, current_rate, jump);
+        const double right = discount_at(knots[i], jumps, window, remaining,
+                                         current_rate);
+        const double middle = discount_at((knots[i] + knots[i - 1]) / 2, jumps,
+                                          window, remaining, current_rate);
         longest_discount = std::max(longest_discount, right);
 
         // Три значения дают квадратичный полином на участке, параметр от 0 до 1.
@@ -80,6 +87,17 @@ double reference_threshold(std::span<const double> jump_times, std::vector<doubl
         left = right;
     }
     return lltv * std::exp(initial_discount - longest_discount);
+}
+
+bool reference_segments_correct() {
+    // При скачках в t=1 и t=3 максимум (t-2)(7-t)/2 равен 3,125 при t=4,5.
+    const std::array ordered{SyntheticJump{1, 1}, SyntheticJump{3, 1}};
+    const std::array reversed{ordered[1], ordered[0]};
+    const double expected = 0.9 * std::exp(-3.125 / kYear);
+    std::vector<double> knots;
+    const double first = reference_threshold(ordered, knots, 4, 7, 7, 0, 0.9);
+    const double second = reference_threshold(reversed, knots, 4, 7, 7, 0, 0.9);
+    return std::abs(first - expected) <= 1e-15 && std::abs(second - expected) <= 1e-15;
 }
 
 std::pair<std::size_t, std::size_t> reference_ranks(long double epsilon) {
@@ -105,23 +123,32 @@ std::pair<std::size_t, std::size_t> reference_ranks(long double epsilon) {
 
 std::pair<double, double> reference_interval(const SyntheticCase& fixture, double horizon,
                                             double epsilon, double lltv) {
-    const double intensity = static_cast<double>(fixture.trades_per_day) / kDay;
+    // В хвостовом наборе 90% скачков нулевые. Удаление нулевых событий
+    // даёт прореженный пуассоновский поток интенсивности 0,1 lambda.
+    const double intensity = static_cast<double>(fixture.trades_per_day) / kDay
+                           * (fixture.pareto ? 0.1 : 1.0);
     const double remaining = static_cast<double>(fixture.days_to_maturity * kDay);
-    const double jump = fixture.current_rate - fixture.previous_rate;
+    const double fixed_jump = fixture.current_rate - fixture.previous_rate;
     std::mt19937_64 generator(kReferenceSeed);
     std::poisson_distribution<int> event_count(intensity * horizon);
     std::uniform_real_distribution<double> event_time(0, horizon);
+    std::uniform_real_distribution<double> unit(0, 1);
     std::vector<double> samples;
     samples.reserve(kReferencePaths);
-    std::vector<double> jump_times;
+    std::vector<SyntheticJump> jumps;
     std::vector<double> knots;
     for (std::int64_t path = 0; path < kReferencePaths; ++path) {
-        jump_times.resize(static_cast<std::size_t>(event_count(generator)));
-        for (double& time : jump_times) {
-            time = event_time(generator);
+        jumps.resize(static_cast<std::size_t>(event_count(generator)));
+        for (auto& jump : jumps) {
+            // Для превышений 1/128, 2/128, 4/128 метод моментов даёт
+            // shape = -5/4 и scale = 21/512. В эталоне эти параметры вычислены вручную.
+            const double height = fixture.pareto
+                ? (21.0 / 512) * (1 - std::pow(unit(generator), 1.25)) / 1.25
+                : fixed_jump;
+            jump = {event_time(generator), height};
         }
-        samples.push_back(reference_threshold(jump_times, knots, static_cast<double>(fixture.window),
-                                              horizon, remaining, fixture.current_rate, jump, lltv));
+        samples.push_back(reference_threshold(jumps, knots, static_cast<double>(fixture.window),
+                                              horizon, remaining, fixture.current_rate, lltv));
     }
     const auto [lower_rank, upper_rank] = reference_ranks(epsilon);
     auto lower = samples.begin() + static_cast<std::ptrdiff_t>(lower_rank - 1);
@@ -136,9 +163,23 @@ bool run_case(const SyntheticCase& fixture) {
     constexpr double kLltv = 0.915;
     constexpr double kTolerance = 0.01;
     constexpr auto kEventId = 0xf215bb02ULL;
-    const std::array trades{RateTrade{0, fixture.previous_rate},
-                            RateTrade{kDay - fixture.window - 1, fixture.current_rate}};
-    const auto model = calibrate_twap_jumps(trades, kDay - kDay / fixture.trades_per_day, kDay);
+    const std::int64_t count = fixture.pareto ? 30 : 1;
+    const std::int64_t calibration_start = kDay - count * (kDay / fixture.trades_per_day);
+    const std::int64_t last_trade = kDay - fixture.window - 1;
+    std::vector<RateTrade> trades{{0, fixture.previous_rate}};
+    if (fixture.pareto) {
+        for (std::int64_t index = 1; index <= count; ++index) {
+            const auto timestamp = calibration_start + (last_trade - calibration_start) * index / count;
+            const double change = index >= 28 ? static_cast<double>(1 << (index - 28)) / 128 : 0;
+            trades.push_back({timestamp, trades.back().log_implied_rate + change});
+        }
+    } else {
+        trades.push_back({last_trade, fixture.current_rate});
+    }
+    const auto model = calibrate_twap_jumps(trades, calibration_start, kDay);
+    if (model.pareto_probability() != (fixture.pareto ? 0.1 : 0.0)) {
+        return false;
+    }
     const TwapRiskInput input{trades, kDay, (fixture.days_to_maturity + 1) * kDay,
                               fixture.window, kLltv};
     TwapRiskConfig config;
@@ -146,6 +187,7 @@ bool run_case(const SyntheticCase& fixture) {
         fixture, static_cast<double>(config.horizon_seconds), config.epsilon, kLltv);
 
     std::cout << "synthetic_trades_per_day=" << fixture.trades_per_day
+              << " jump_model=" << (fixture.pareto ? "pareto" : "fixed")
               << " paths=" << config.paths << " reference_paths=" << kReferencePaths
               << " reference_ltv=[" << lower << "," << upper << "]\n"
               << "seed,upper_ltv,seconds,within_tolerance\n";
@@ -173,9 +215,14 @@ bool run_case(const SyntheticCase& fixture) {
 }  // namespace defi_risk
 
 int main() {
+    if (!defi_risk::reference_segments_correct()) {
+        std::cerr << "Независимый расчёт экстремума не прошёл контрольную задачу\n";
+        return 2;
+    }
     // Фиксированные параметры синтетических наборов и генераторов заданы до запуска.
     constexpr std::array cases{defi_risk::SyntheticCase{40, 480, 180, 0.06, 0.075},
-                               defi_risk::SyntheticCase{100, 120, 90, 0.08, 0.10}};
+                               defi_risk::SyntheticCase{100, 120, 90, 0.08, 0.10},
+                               defi_risk::SyntheticCase{100, 120, 180, 0.125, 0.1796875, true}};
     std::cout << std::setprecision(10);
     bool passed = true;
     for (const auto& fixture : cases) {
