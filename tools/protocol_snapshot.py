@@ -34,15 +34,28 @@ class Rpc:
     def __init__(self, url):
         self.url = url
 
-    def read(self, method, params):
-        payload = json.dumps(dict(jsonrpc="2.0", id=1, method=method, params=params)).encode()
-        request = urllib.request.Request(self.url, data=payload,
+    def request(self, payload):
+        request = urllib.request.Request(self.url, data=json.dumps(payload).encode(),
                                          headers={"Content-Type": "application/json", "User-Agent": "defi-risk-engine"})
         with urllib.request.urlopen(request, timeout=15) as response:
-            result = json.load(response)
-        if result.get("id") != 1 or result.get("jsonrpc") != "2.0" or result.get("result") is None:
-            raise ValueError(f"{method}: {result.get('error', 'неполный ответ узла')}")
-        return result["result"]
+            return json.load(response)
+
+    @staticmethod
+    def result(response, req_id, method):
+        if response.get("id") != req_id or response.get("jsonrpc") != "2.0" or response.get("result") is None:
+            raise ValueError(f"{method}: {response.get('error', 'неполный ответ узла')}")
+        return response["result"]
+
+    def read(self, method, params):
+        return self.result(self.request(dict(jsonrpc="2.0", id=1, method=method, params=params)), 1, method)
+
+    def batch(self, calls):
+        payload = [dict(jsonrpc="2.0", id=i, method=m, params=p) for i, (m, p) in enumerate(calls, 1)]
+        replies = self.request(payload)
+        if not isinstance(replies, list) or len(replies) != len(payload):
+            raise ValueError("узел вернул неполный пакет ответов")
+        indexed = {reply["id"]: reply for reply in replies}
+        return [self.result(indexed[item["id"]], item["id"], item["method"]) for item in payload]
 
 
 def snapshot(rpc, market_id, account, block):
