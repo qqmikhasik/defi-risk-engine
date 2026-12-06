@@ -10,7 +10,7 @@ set(INSTALL_GTEST OFF)
 FetchContent_MakeAvailable(googletest)
 
 add_executable(morpho_position_test morpho_position_test.cpp risk_corridor_test.cpp
-    protocol_uint_test.cpp risk_model_test.cpp dataset_test.cpp)
+    protocol_uint_test.cpp risk_model_test.cpp dataset_test.cpp event_engine_test.cpp protocol_morpho_test.cpp backtest_test.cpp)
 target_compile_definitions(morpho_position_test PRIVATE DRE_EXAMPLE_DIR="${PROJECT_SOURCE_DIR}/examples")
 target_link_libraries(morpho_position_test PRIVATE defi_risk_core GTest::gtest_main)
 target_compile_options(morpho_position_test PRIVATE ${DRE_WARNINGS})

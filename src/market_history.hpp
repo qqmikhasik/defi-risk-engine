@@ -1,0 +1,48 @@
+/// @file
+/// @brief FR-DATA-03/06, FR-EXEC-03. Офлайн-источник одного рынка.
+#pragma once
+#include "event_engine.hpp"
+#include "sqlite_input.hpp"
+#include "run_settings.hpp"
+#include <map>
+
+namespace defi_risk {
+/// Наблюдение в конце блока. Цены Morpho в единицах 10^36.
+struct MarketObservation {
+    UInt256 oracle, base_price, discount_wad, lltv_wad;
+    double debt_rate{}, stress_rate{}, switch_seconds{}, pt_yield{}, borrow_apr{};
+    UInt256 rebalance_cost;
+    Costs costs;
+    UInt256 redemption_num, redemption_den;
+};
+
+/// Исторический режим упорядочивает логи по индексу, запись paper хранит доставку.
+class MarketHistory final : public EventSource {
+public:
+    MarketHistory(const Dataset& data, const RunSettings& settings);
+    std::optional<Event> next() override;
+    QuoteResponse quote(const QuoteRequest&) override;
+    std::optional<HistoricalQuote> previous_quote(const QuoteRequest&) override;
+    /// Наблюдение с конкретным хешем и его проверка по формуле.
+    std::optional<MarketObservation> observation(const BlockRef&) const;
+    /// Первый блок входного набора.
+    BlockRef start() const;
+    /// Время погашения выбранного рынка.
+    std::int64_t maturity() const;
+private:
+    const Dataset& data_;
+    std::vector<DbRow> records_;
+    std::size_t cursor_{};
+    std::int64_t maturity_{};
+    bool synthetic_{};
+};
+/// Стоимость залога в минимальных единицах USDC по price() Morpho.
+UInt256 collateral_value(UInt256 collateral, UInt256 oracle);
+
+/// Открытие виртуальной позиции на блоке начала с учётом условий обмена и газа.
+Position open_position(EventSource&, const BlockRef&, const MarketObservation&, const RunSettings&);
+
+/// Расчёт границ и объёмов операции при линейном оракуле.
+std::optional<RiskAssessment> linear_risk(MarketHistory&, const RunSettings&,
+                                         const Position&, const Event&, const std::optional<ExitQuote>&);
+}

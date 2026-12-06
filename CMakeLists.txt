@@ -13,7 +13,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 set(DRE_WARNINGS -Wall -Wextra -Wpedantic)
 
 add_library(defi_risk_core src/morpho_position.cpp src/risk_corridor.cpp src/protocol_uint.cpp
-    src/risk_model.cpp src/sqlite_input.cpp src/run_settings.cpp)
+    src/risk_model.cpp src/sqlite_input.cpp src/run_settings.cpp src/event_engine.cpp src/market_history.cpp src/protocol_morpho.cpp)
 # Уже поставляемые в Linux библиотеки, загрузка пакетов при сборке не нужна.
 find_library(DRE_SQLITE NAMES sqlite3 libsqlite3.so.0 REQUIRED)
 find_library(DRE_CRYPTO NAMES crypto libcrypto.so.3 REQUIRED)
