@@ -1,0 +1,22 @@
+/// @file TWAP Pendle PT_TO_ASSET (FR-RISK-01/02/04).
+#pragma once
+#include "protocol_uint.hpp"
+
+namespace defi_risk {
+
+/// Наблюдения и индексы, прочитанные на одном каноническом блоке.
+struct PendleTwap {
+    UInt256 cumulative_before;        ///< Накопленный ln implied rate в начале окна.
+    UInt256 cumulative_now;           ///< Накопленный ln implied rate в конце окна.
+    std::uint32_t duration;           ///< Размер окна observe в секундах.
+    std::uint64_t timestamp;          ///< Unix time блока.
+    std::uint64_t expiry;             ///< Unix time погашения PT.
+    UInt256 sy_index;                 ///< Текущее значение SY.exchangeRate().
+    UInt256 py_index_stored;          ///< YT.pyIndexStored().
+    bool py_cached_in_block;          ///< Включён кеш и YT обновлялся на том же блоке.
+};
+
+/// Цена одного PT в учётном активе по PendlePYOracleLib, в WAD.
+UInt256 pendle_pt_to_asset(const PendleTwap& twap);
+
+}  // namespace defi_risk
