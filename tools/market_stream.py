@@ -20,6 +20,9 @@ READ_METHODS = {
 }
 RPC_ERRORS = (OSError, TimeoutError, urllib.error.URLError, ValueError, TypeError, KeyError)
 MISSING = "-"
+# IPMarket.readState(address) и IPMarket.UpdateImpliedRate(uint256,uint256).
+READ_PENDLE_STATE = "0x794052f3" + "0" * 64
+UPDATE_IMPLIED_RATE = "0x5c0e21d57bb4cf91d8fe238d6f92e2685a695371b19209afcce6217b478f83e1"
 
 
 class ReadOnlyRpc(Rpc):
@@ -102,6 +105,16 @@ class BlockStream:
         result = self.read_snapshot(node, self.market, self.account, header.number)
         if result["block_hash"] != header.hash:
             raise DivergentBranch("Снимок относится к другому хешу блока")
+        result.setdefault("market_id", self.market)
+        if self.read_snapshot is snapshot and result.get("pendle_market"):
+            try:
+                pinned = {"blockHash": header.hash, "requireCanonical": True}
+                data = node.read("eth_call", [{"to": result["pendle_market"],
+                                               "data": READ_PENDLE_STATE}, pinned])
+                result["log_implied_rate_wad"] = str(int(hex_input(data, 9 * 32)[-64:], 16))
+            except RPC_ERRORS:
+                # Не подменяем отсутствующий MarketState ценой или последним значением.
+                pass
         return result
 
     def _logs(self, node, header, observation):
@@ -315,6 +328,8 @@ class Replay:
     def respond(self, request):
         if request == ["ACCEPT"]:
             return ["ACCEPTED"]
+        if request == ["META"]:
+            return ["META", "paper-stream-v1", self.digest]
         recorded = next(self.rows, None)
         if recorded is None and request == ["NEXT"]:
             return ["EOF"]
@@ -334,16 +349,23 @@ def header_fields(header):
 OBSERVATION_FIELDS = (
     "loan_token", "collateral_token", "oracle_type", "oracle_price", "collateral", "borrow_shares",
     "total_borrow_assets", "total_borrow_shares", "last_update", "borrow_rate_wad", "lltv_wad",
-    "expiry", "twap_seconds", "pendle_market", "feed_updated_at",
+    "expiry", "twap_seconds", "pendle_market", "feed_updated_at", "market_id", "log_implied_rate_wad",
+    "gas_usdc", "protocol_fee_usdc", "slippage_usdc", "rebalance_cost_usdc",
+    "redemption_num", "redemption_den", "stress_rate", "switch_seconds", "base_price", "discount_wad",
 )
 
 
 def wire_event(event):
     log = event.log or {}
+    implied_rate = None
+    topics = log.get("topics", [])
+    if len(topics) == 2 and topics[0].lower() == UPDATE_IMPLIED_RATE:
+        implied_rate = int(hex_input(log["data"], 32), 16)
     return ["EVENT", event.kind, *header_fields(event.header), event.issue, field(event.ancestor or None),
             field(event.index), field(event.parent_timestamp), field(log.get("address")),
             ",".join(log.get("topics", [])) or MISSING, field(log.get("data")),
-            *(field((event.observation or {}).get(key)) for key in OBSERVATION_FIELDS)]
+            *(field((event.observation or {}).get(key)) for key in OBSERVATION_FIELDS),
+            field(implied_rate)]
 
 
 def records_from_stdin():
