@@ -57,8 +57,8 @@ std::vector<RateTrade> read_trades(const char* path) {
     std::ifstream input(path);
     std::string line;
     constexpr std::string_view kHeader =
-        "block,swap_log_index,rate_log_index,timestamp,last_ln_implied_rate_wad,transaction_hash";
-    if (!std::getline(input, line) || !std::string_view{line}.starts_with(kHeader)) {
+        "block,swap_log_index,rate_log_index,timestamp,last_ln_implied_rate_wad,block_hash";
+    if (!std::getline(input, line) || (line != kHeader && line != std::string(kHeader) + '\r')) {
         throw std::invalid_argument("Файл истории PT-sUSDe не найден или имеет неверный заголовок");
     }
     std::vector<RateTrade> trades;
@@ -71,7 +71,8 @@ std::vector<RateTrade> read_trades(const char* path) {
         const auto timestamp = unsigned_field(fields);
         const auto rate_wad = unsigned_field(fields);
         const std::pair key{block, swap_log};
-        if (key <= previous || update_log >= swap_log || !std::in_range<std::int64_t>(timestamp)) {
+        if (key <= previous || update_log >= swap_log || !std::in_range<std::int64_t>(timestamp)
+            || !fields.starts_with("0x") || (fields.size() != 66 && fields.size() != 67)) {
             throw std::invalid_argument("Нарушен порядок сделок или обновлений ставки");
         }
         previous = key;
@@ -112,7 +113,7 @@ void run_history(const char* path) {
               << " validation_origins=" << validation.size() << '\n' << std::flush;
 
     const auto result = assess_twap_calibration_windows(
-        trades, utc_day(2025, 7, 30), training, validation, kTwapSeconds, config);
+        trades, utc_day(2025, 7, 30) - 1, training, validation, kTwapSeconds, config);
 
     for (const auto& score : result.training_scores) {
         std::cout << "window_days=" << score.days << " mean_quantile_loss=" << score.mean_loss << '\n';
