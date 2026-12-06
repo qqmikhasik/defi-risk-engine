@@ -4,7 +4,7 @@
 
 #pragma once
 
-#include "protocol_uint.hpp"
+#include "protocol_morpho.hpp"
 
 #include <cstdint>
 #include <functional>
@@ -32,6 +32,7 @@ struct Position {
     UInt256 debt;        ///< Долг в USDC.
     UInt256 cash;        ///< Свободные USDC.
     bool open{true};     ///< Позиция открыта.
+    std::optional<UInt256> borrow_shares{};  ///< Долговые доли виртуальной позиции Morpho.
 
     /// @brief Сравнивает балансы и признак открытой позиции.
     bool operator==(const Position&) const = default;
@@ -83,6 +84,7 @@ struct Event {
     bool matured{false};                     ///< Срок PT наступил.
     std::optional<Position> observed_position;  ///< Фактическая позиция live.
     Costs costs;                                ///< Расходы операции на текущем блоке.
+    std::optional<MorphoBorrowIndex> morpho_borrow_index{};  ///< Индекс долга на блоке события.
     std::optional<UInt256> observed_oracle_price{}; ///< price() Morpho в масштабе 10^36.
     std::optional<UInt256> observed_log_implied_rate_wad{}; ///< ln implied rate, WAD.
 };

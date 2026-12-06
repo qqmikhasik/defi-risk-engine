@@ -17,6 +17,13 @@ int main(int argc, char* argv[]) {
             std::cout << (defi_risk::pendle_pt_to_asset(state) * UInt256(argv[10])).str() << '\n';
             return 0;
         }
+        if (argc == 8 && std::string(argv[1]) == "virtual") {
+            const defi_risk::MorphoMarket market{UInt256(argv[2]), UInt256(argv[3]),
+                UInt256(argv[4]), std::stoull(argv[5]), std::stoull(argv[6])};
+            std::cout << defi_risk::morpho_debt_assets(defi_risk::morpho_borrow_index(market),
+                                                       UInt256(argv[7])).str() << '\n';
+            return 0;
+        }
         if (argc != 10) return 2;
         const defi_risk::MorphoMarket market{UInt256(argv[1]), UInt256(argv[2]), UInt256(argv[3]),
                                             std::stoull(argv[4]), std::stoull(argv[5])};

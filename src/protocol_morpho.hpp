@@ -13,6 +13,18 @@ struct MorphoMarket {
     std::uint64_t timestamp;      ///< Время блока, на котором вызван IRM.
 };
 
+/// Цена долговой доли, рассчитанная по состоянию всего рынка на конкретном блоке.
+struct MorphoBorrowIndex {
+    UInt256 total_assets;  ///< Долг всех заёмщиков после начисления процентов.
+    UInt256 total_shares;  ///< Долговые доли всех заёмщиков на этом блоке.
+};
+
+/// Возвращает рыночный индекс после начисления процентов (FR-MODE-02/К2).
+MorphoBorrowIndex morpho_borrow_index(const MorphoMarket& market);
+
+/// Оценка долга по рыночным долям с округлением вверх (FR-POS-01, FR-MODE-02).
+UInt256 morpho_debt_assets(const MorphoBorrowIndex& index, const UInt256& shares);
+
 /// Точные величины для отчёта и сравнения с порогом ликвидации.
 struct MorphoBalances {
     UInt256 debt;               ///< Долг позиции после начисления, округлён вверх.
@@ -37,6 +49,10 @@ UInt256 morpho_repay_shares_down(UInt256 assets, UInt256 total_assets, UInt256 t
 /// PT, изымаемые при полном погашении долговых долей ликвидатором (FR-POS-06).
 /// Результат ограничен фактическим залогом и выражен в минимальных единицах PT.
 UInt256 morpho_seized_collateral(const MorphoMarket& market, UInt256 borrow_shares,
+                                 UInt256 collateral, UInt256 oracle_price, UInt256 lltv_wad);
+
+/// Залог, изымаемый у виртуальной позиции по индексу реального рынка (FR-POS-06).
+UInt256 morpho_seized_collateral(const MorphoBorrowIndex& index, UInt256 borrow_shares,
                                  UInt256 collateral, UInt256 oracle_price, UInt256 lltv_wad);
 
 }  // namespace defi_risk

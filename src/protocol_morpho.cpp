@@ -43,11 +43,18 @@ UInt256 accrued_borrow_assets(const MorphoMarket& market) {
     return accrued;
 }
 
+MorphoBorrowIndex morpho_borrow_index(const MorphoMarket& market) {
+    return {accrued_borrow_assets(market), market.total_borrow_shares};
+}
+
+UInt256 morpho_debt_assets(const MorphoBorrowIndex& index, const UInt256& shares) {
+    return div_up(shares * (index.total_assets + 1), index.total_shares + kVirtualShares);
+}
+
 MorphoBalances morpho_balances(const MorphoMarket& market, UInt256 borrow_shares,
                                UInt256 collateral, UInt256 oracle_price, UInt256 lltv_wad) {
     check_position(market, borrow_shares, collateral, lltv_wad);
-    const auto total = accrued_borrow_assets(market);
-    const auto debt = div_up(borrow_shares * (total + 1), market.total_borrow_shares + kVirtualShares);
+    const auto debt = morpho_debt_assets(morpho_borrow_index(market), borrow_shares);
     const auto value = collateral * oracle_price / kOracleScale;
     const auto limit = value * lltv_wad / kWad;
     return {debt, value, limit, debt > limit};
@@ -64,12 +71,19 @@ UInt256 morpho_repay_shares_down(UInt256 assets, UInt256 total_assets, UInt256 t
 UInt256 morpho_seized_collateral(const MorphoMarket& market, UInt256 borrow_shares,
                                  UInt256 collateral, UInt256 oracle_price, UInt256 lltv_wad) {
     check_position(market, borrow_shares, collateral, lltv_wad);
+    return morpho_seized_collateral(morpho_borrow_index(market), borrow_shares, collateral,
+                                     oracle_price, lltv_wad);
+}
+
+UInt256 morpho_seized_collateral(const MorphoBorrowIndex& index, UInt256 borrow_shares,
+                                 UInt256 collateral, UInt256 oracle_price, UInt256 lltv_wad) {
+    if (lltv_wad >= kWad) throw std::invalid_argument("LLTV Morpho должен быть меньше 1");
     if (borrow_shares == 0) return 0;
     if (oracle_price == 0) return collateral;  // Ликвидация с указанием изымаемого залога.
     const auto denominator = kWad - UInt256(300000000000000000ULL) * (kWad - lltv_wad) / kWad;
     const auto incentive = std::min(UInt256(1150000000000000000ULL), kWad * kWad / denominator);
-    const auto repaid = borrow_shares * (accrued_borrow_assets(market) + 1)
-                        / (market.total_borrow_shares + kVirtualShares);
+    const auto repaid = borrow_shares * (index.total_assets + 1)
+                        / (index.total_shares + kVirtualShares);
     return std::min(collateral, (repaid * incentive / kWad) * kOracleScale / oracle_price);
 }
 

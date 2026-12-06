@@ -311,5 +311,68 @@ TEST(EventEngine, LiveWarnsWhenPoolIsMissingAndSuppressesUnconfirmedClose) {
     EXPECT_FALSE(result.reason.empty());
 }
 
+
+TEST(EventEngine, RestoresMorphoBorrowSharesBeforeExecutingOnReplacementBranch) {
+    TestSource source;
+    SimulatedExecution execution;
+    const RiskEvaluator increase = [](const Position&, const Event&, const auto&) {
+        return RiskAssessment{0.2, 0.3, 0.7, 0.65, 0.02, 10'000, {}, {}, 120};
+    };
+    Position initial{500, 200, 0, true};
+    initial.borrow_shares = UInt256{200'000'000};
+    EventEngine engine(source, execution, increase, initial);
+
+    auto common = end_block(1, 100, "100");
+    common.morpho_borrow_index = MorphoBorrowIndex{999, 999'000'000};
+    ASSERT_TRUE(engine.process(common).created_order);
+
+    auto orphan = end_block(2, 101, "101a", "100");
+    orphan.morpho_borrow_index = MorphoBorrowIndex{1999, 999'000'000};
+    const auto old = engine.process(orphan);
+    ASSERT_TRUE(old.position.borrow_shares);
+    EXPECT_EQ(*old.position.borrow_shares, UInt256{260'000'000});
+    EXPECT_EQ(old.position.debt, 520);
+
+    auto fork = end_block(3, 101, "101b", "100");
+    fork.kind = EventKind::reorg;
+    fork.common_ancestor = "100";
+    EXPECT_EQ(engine.process(fork).position, initial);
+
+    auto accepted = end_block(4, 101, "101b", "100");
+    accepted.morpho_borrow_index = MorphoBorrowIndex{2999, 999'000'000};
+    const auto result = engine.process(accepted);
+    ASSERT_TRUE(result.position.borrow_shares);
+    EXPECT_EQ(*result.position.borrow_shares, UInt256{240'000'000});
+    EXPECT_EQ(result.position.debt, 720);
+    ASSERT_EQ(result.operations.size(), 1);
+    ASSERT_TRUE(result.operations.front().order);
+    EXPECT_EQ(result.operations.front().order->origin_sequence, 1);
+    EXPECT_EQ(result.operations.front().after, result.position);
+    EXPECT_FALSE(result.decision);
+}
+
+TEST(EventEngine, RepaysOriginalAmountAndMarksRemainingMorphoShares) {
+    TestSource source;
+    SimulatedExecution execution;
+    Position initial{500, 200, 0, true};
+    initial.borrow_shares = UInt256{200'000'000};
+    EventEngine engine(source, execution, reduce, initial);
+
+    auto first = end_block(1, 100, "100");
+    first.morpho_borrow_index = MorphoBorrowIndex{999, 999'000'000};
+    ASSERT_TRUE(engine.process(first).created_order);
+
+    auto next = end_block(2, 101, "101", "100");
+    next.morpho_borrow_index = MorphoBorrowIndex{2999, 999'000'000};
+    const auto result = engine.process(next);
+    ASSERT_EQ(result.operations.size(), 1);
+    ASSERT_TRUE(result.operations.front().order);
+    EXPECT_EQ(result.operations.front().order->debt_amount, 100);
+    EXPECT_EQ(result.operations.front().before.debt, 600);
+    EXPECT_EQ(result.position.debt, 501);
+    ASSERT_TRUE(result.position.borrow_shares);
+    EXPECT_EQ(*result.position.borrow_shares, UInt256{166'666'667});
+}
+
 }  // namespace
 }  // namespace defi_risk

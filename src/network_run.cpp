@@ -351,8 +351,7 @@ public:
         if (row[8] != kMissing) {
             event.log_index = integer<std::uint64_t>(row[8]);
         }
-        parent_time_ = row[9] == kMissing ? std::nullopt
-            : std::optional{integer<std::int64_t>(row[9])};
+
         if (row[40] != kMissing) {
             event.observed_log_implied_rate_wad = UInt256(row[40]);
         }
@@ -408,28 +407,19 @@ public:
 
     void update_virtual_position(Event& event, const Position& position) const {
         const auto* snapshot = observation(event.block);
-        if (live_ || event.kind != EventKind::end_block || !parent_time_ || !snapshot ||
-            !position.open || position.debt == 0) {
+        if (live_ || event.kind != EventKind::end_block || !snapshot || !position.open ||
+            !position.borrow_shares) {
             return;
         }
-        const auto previous = static_cast<std::uint64_t>(*parent_time_);
-        const auto current = static_cast<std::uint64_t>(event.block.timestamp);
-        MorphoMarket virtual_market{position.debt, 0, snapshot->market.borrow_rate_wad,
-                                    previous, current};
-        const auto accrued = accrued_borrow_assets(virtual_market);
-        event.accrued_debt = accrued - position.debt;
+        const auto index = morpho_borrow_index(snapshot->market);
+        event.morpho_borrow_index = index;
+        const auto debt = morpho_debt_assets(index, *position.borrow_shares);
         const auto value = collateral_value(position.collateral, snapshot->oracle);
-        if (accrued > value * snapshot->lltv / kWad) {
+        if (debt > value * snapshot->lltv / kWad) {
             event.fully_liquidated = true;
-            event.liquidated_debt = accrued;
-            if (snapshot->oracle == 0) {
-                event.seized_collateral = position.collateral;
-            } else {
-                const auto raw_shares = morpho_borrow_shares_up(accrued, 0, 0);
-                virtual_market = {accrued, raw_shares, 0, current, current};
-                event.seized_collateral = morpho_seized_collateral(
-                    virtual_market, raw_shares, position.collateral, snapshot->oracle, snapshot->lltv);
-            }
+            event.liquidated_debt = debt;
+            event.seized_collateral = morpho_seized_collateral(
+                index, *position.borrow_shares, position.collateral, snapshot->oracle, snapshot->lltv);
         }
     }
 
@@ -441,7 +431,7 @@ private:
     Process wire_;
     bool live_;
     std::uint64_t sequence_{};
-    std::optional<std::int64_t> parent_time_;
+
     std::map<std::string, Snapshot> snapshots_;
 };
 
@@ -469,6 +459,10 @@ int run_market(const RunSettings& settings, bool replay) {
                                         std::to_string(source.start.number));
         }
         position = open_position(source, source.start, *initial.risk, settings);
+        const auto index = morpho_borrow_index(initial.market);
+        position.borrow_shares = morpho_borrow_shares_up(position.debt, index.total_assets,
+                                                        index.total_shares);
+        position.debt = morpho_debt_assets(index, *position.borrow_shares);
     }
 
     JournalContext context;

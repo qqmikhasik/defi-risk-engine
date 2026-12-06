@@ -233,6 +233,32 @@ Operation increase_leverage(EventSource& source, const Event& event, const Posit
             std::move(path.quote), "Заём увеличен, купленные PT внесены в залог"};
 }
 
+void apply_morpho_trade(const Position& before, Position& after,
+                        const std::optional<MorphoBorrowIndex>& index) {
+    if (!before.borrow_shares) {
+        return;
+    }
+    if (!after.open || after.debt == 0) {
+        after.borrow_shares = UInt256{};
+        return;
+    }
+    if (after.debt == before.debt) {
+        after.borrow_shares = before.borrow_shares;
+        return;
+    }
+    if (!index) {
+        throw std::invalid_argument("Изменение долговых долей требует рыночного индекса");
+    }
+    if (after.debt > before.debt) {
+        after.borrow_shares = *before.borrow_shares + morpho_borrow_shares_up(
+            after.debt - before.debt, index->total_assets, index->total_shares);
+    } else {
+        after.borrow_shares = *before.borrow_shares - morpho_repay_shares_down(
+            before.debt - after.debt, index->total_assets, index->total_shares);
+    }
+    after.debt = morpho_debt_assets(*index, *after.borrow_shares);
+}
+
 bool fraction(double value) {
     return std::isfinite(value) && value >= 0 && value <= 1;
 }
@@ -393,7 +419,14 @@ void EventEngine::apply_market(const Event& event, State& state, EventResult& re
     if (!state.position.open) {
         return;
     }
-    state.position.debt = state.position.debt + event.accrued_debt;
+    if (state.position.borrow_shares && event.morpho_borrow_index) {
+        if (event.accrued_debt != 0) {
+            throw std::invalid_argument("Для долей Morpho проценты уже учтены в рыночном индексе");
+        }
+        state.position.debt = morpho_debt_assets(*event.morpho_borrow_index, *state.position.borrow_shares);
+    } else {
+        state.position.debt = state.position.debt + event.accrued_debt;
+    }
     if (event.liquidated_debt == 0 && event.seized_collateral == 0 && !event.fully_liquidated) {
         return;
     }
@@ -406,6 +439,7 @@ void EventEngine::apply_market(const Event& event, State& state, EventResult& re
     state.position.debt = before.debt - event.liquidated_debt;
     state.position.open = !event.fully_liquidated &&
                           (state.position.collateral != 0 || state.position.debt != 0);
+    apply_morpho_trade(before, state.position, event.morpho_borrow_index);
     result.operations.push_back({OperationKind::liquidation, std::nullopt, before, state.position,
                                  {}, std::nullopt, "Учтена ликвидация"});
 }
@@ -414,6 +448,7 @@ void EventEngine::settle(const Event& event, State& state, EventResult& result) 
     if (state.maturing && state.position.open) {
         if (auto redemption = execution_.redeem(source_, event, state.position)) {
             if (redemption->kind == OperationKind::redemption) {
+                apply_morpho_trade(state.position, redemption->after, event.morpho_borrow_index);
                 state.position = redemption->after;
                 state.costs = add_costs(state.costs, redemption->costs);
             } else {
@@ -430,6 +465,7 @@ void EventEngine::settle(const Event& event, State& state, EventResult& result) 
                                                                     : "Позиция закрыта")
         : execution_.execute(source_, event, state.position, *state.pending);
     if (outcome.kind == OperationKind::executed) {
+        apply_morpho_trade(state.position, outcome.after, event.morpho_borrow_index);
         state.costs = add_costs(state.costs, outcome.costs);
         state.position = outcome.after;
     }

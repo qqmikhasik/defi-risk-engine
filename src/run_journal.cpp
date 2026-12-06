@@ -221,6 +221,7 @@ std::string encode_position(const Position& position) {
     JsonObject json;
     json.add("collateral_pt", amount(position.collateral));
     json.add("debt_usdc", amount(position.debt));
+    json.add("borrow_shares", optional_amount(position.borrow_shares));
     json.add("cash_usdc", amount(position.cash));
     json.add("open", json_bool(position.open));
     return std::move(json).finish();

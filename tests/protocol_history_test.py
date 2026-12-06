@@ -31,6 +31,7 @@ def verify(probe):
     if hashlib.sha256(raw).hexdigest() != VERSION_1:
         raise ValueError("изменён набор v1; требуется проверка и новый номер версии")
     previous = None
+    virtual_shares = None
     rows = [json.loads(line) for line in raw.splitlines()]
     if len(rows) != 10:
         raise ValueError("ожидаются 10 исторических блоков")
@@ -41,8 +42,15 @@ def verify(probe):
         result = subprocess.check_output([probe, *(str(row[k]) for k in FIELDS)], text=True)
         if list(map(int, result.split())) != reference(row):
             raise ValueError(f"не совпала позиция на блоке {row['block_number']}")
+        if virtual_shares is None:
+            virtual_shares = row["borrow_shares"]
+        actual = subprocess.check_output(
+            [probe, "virtual", *(str(row[k]) for k in FIELDS[:5]), virtual_shares], text=True)
+        expected = reference({**row, "borrow_shares": virtual_shares})[0]
+        if int(actual) != expected:
+            raise ValueError(f"не совпал виртуальный долг в долях на блоке {row['block_number']}")
         previous = row
-    print(f"{len(rows)}/{len(rows)} блоков Morpho совпали в минимальных единицах USDC")
+    print(f"{len(rows)}/{len(rows)} блоков Morpho совпали для сети и виртуальных долей в единицах USDC")
 
 
 
