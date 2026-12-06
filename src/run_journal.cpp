@@ -1,0 +1,691 @@
+/// @file
+/// @brief Журнал, консоль и отчёт (FR-OUT-01…04, FR-MODE-06, НФТ-02).
+
+#include "run_journal.hpp"
+
+#include "run_settings.hpp"
+
+#include <algorithm>
+#include <charconv>
+#include <cmath>
+#include <cstdint>
+#include <limits>
+#include <ostream>
+#include <set>
+#include <stdexcept>
+#include <string_view>
+#include <utility>
+
+#if __has_include(<zlib.h>)
+#include <zlib.h>
+#else
+// Штатный ABI потоковой записи zlib, когда установлен только libz.so.1.
+struct gzFile_s;
+using gzFile = gzFile_s*;
+extern "C" gzFile gzopen(const char*, const char*);
+extern "C" int gzwrite(gzFile, const void*, unsigned int);
+extern "C" int gzclose(gzFile);
+#endif
+
+namespace defi_risk {
+namespace {
+
+std::string json_string(std::string_view value) {
+    constexpr std::string_view hex = "0123456789abcdef";
+    std::string result{"\""};
+    for (const unsigned char character : value) {
+        switch (character) {
+            case '"': result += "\\\""; break;
+            case '\\': result += "\\\\"; break;
+            case '\b': result += "\\b"; break;
+            case '\f': result += "\\f"; break;
+            case '\n': result += "\\n"; break;
+            case '\r': result += "\\r"; break;
+            case '\t': result += "\\t"; break;
+            default:
+                if (character < 32) {
+                    result += "\\u00";
+                    result += hex[character >> 4];
+                    result += hex[character & 0xf];
+                } else {
+                    result += static_cast<char>(character);
+                }
+        }
+    }
+    result += '"';
+    return result;
+}
+
+std::string decimal(double number) {
+    if (std::isnan(number)) {
+        return "null";
+    }
+    if (!std::isfinite(number)) {
+        return number > 0 ? "\"+inf\"" : "\"-inf\"";
+    }
+    char buffer[64];
+    const auto [end, error] = std::to_chars(buffer, buffer + sizeof(buffer), number,
+                                            std::chars_format::general);
+    if (error != std::errc{}) {
+        throw std::runtime_error("Не удалось записать число в журнал");
+    }
+    return {buffer, end};
+}
+
+std::string amount(const UInt256& value) {
+    return json_string(value.str());
+}
+
+std::string optional_amount(const std::optional<UInt256>& value) {
+    return value ? amount(*value) : "null";
+}
+
+std::string_view json_bool(bool value) {
+    return value ? "true" : "false";
+}
+
+class JsonObject {
+public:
+    void add(std::string_view key, std::string_view value) {
+        if (json_.size() > 1) {
+            json_ += ',';
+        }
+        json_ += json_string(key);
+        json_ += ':';
+        json_ += value;
+    }
+
+    std::string finish() && {
+        json_ += '}';
+        return std::move(json_);
+    }
+
+private:
+    std::string json_{"{"};
+};
+
+template<class Range, class Format>
+std::string json_array(const Range& values, Format format) {
+    std::string json{"["};
+    for (const auto& value : values) {
+        if (json.size() > 1) {
+            json += ',';
+        }
+        json += format(value);
+    }
+    json += ']';
+    return json;
+}
+
+std::string_view event_kind(EventKind kind) {
+    switch (kind) {
+        case EventKind::log: return "log";
+        case EventKind::end_block: return "end_block";
+        case EventKind::interrupted: return "interrupted";
+        case EventKind::recovered: return "recovered";
+        case EventKind::reorg: return "reorg";
+    }
+    throw std::invalid_argument("Неизвестный вид события для журнала");
+}
+
+std::string_view status_name(EventStatus status) {
+    switch (status) {
+        case EventStatus::applied: return "applied";
+        case EventStatus::duplicate: return "duplicate";
+        case EventStatus::paused: return "paused";
+        case EventStatus::deferred: return "deferred";
+        case EventStatus::rolled_back: return "rolled_back";
+        case EventStatus::stream_ended: return "stream_ended";
+    }
+    throw std::invalid_argument("Неизвестный статус события для журнала");
+}
+
+std::string_view issue_name(DataIssue issue) {
+    switch (issue) {
+        case DataIssue::none: return "none";
+        case DataIssue::disconnected: return "disconnected";
+        case DataIssue::stale_data: return "stale_data";
+        case DataIssue::lagging_node: return "lagging_node";
+        case DataIssue::node_disagreement: return "node_disagreement";
+        case DataIssue::reorganization: return "reorganization";
+        case DataIssue::stale_oracle_feed: return "stale_oracle_feed";
+        case DataIssue::missing_data: return "missing_data";
+    }
+    throw std::invalid_argument("Неизвестная причина предупреждения для журнала");
+}
+
+std::string_view english_action(Action action) {
+    switch (action) {
+        case Action::hold: return "hold";
+        case Action::reduce_leverage: return "reduce_leverage";
+        case Action::increase_leverage: return "increase_leverage";
+        case Action::close: return "close";
+    }
+    throw std::invalid_argument("Неизвестное решение для журнала");
+}
+
+std::string_view russian_action(Action action) {
+    switch (action) {
+        case Action::hold: return "Держать позицию";
+        case Action::reduce_leverage: return "Сократить плечо";
+        case Action::increase_leverage: return "Нарастить плечо";
+        case Action::close: return "Закрыть позицию";
+    }
+    throw std::invalid_argument("Неизвестное решение для вывода");
+}
+
+std::string_view operation_name(OperationKind kind) {
+    switch (kind) {
+        case OperationKind::executed: return "executed";
+        case OperationKind::cancelled: return "cancelled";
+        case OperationKind::unfilled: return "unfilled";
+        case OperationKind::liquidation: return "liquidation";
+        case OperationKind::redemption: return "redemption";
+        case OperationKind::orphaned_order: return "orphaned_order";
+    }
+    throw std::invalid_argument("Неизвестный исход операции для журнала");
+}
+
+std::string_view leg_name(ExchangeLeg leg) {
+    switch (leg) {
+        case ExchangeLeg::pt_to_base: return "pt_to_base";
+        case ExchangeLeg::base_to_usdc: return "base_to_usdc";
+        case ExchangeLeg::usdc_to_base: return "usdc_to_base";
+        case ExchangeLeg::base_to_pt: return "base_to_pt";
+        case ExchangeLeg::redeem_pt: return "redeem_pt";
+    }
+    throw std::invalid_argument("Неизвестное направление обмена для журнала");
+}
+
+std::string_view russian_leg(ExchangeLeg leg) {
+    switch (leg) {
+        case ExchangeLeg::pt_to_base: return "PT в базовый токен";
+        case ExchangeLeg::base_to_usdc: return "базовый токен в USDC";
+        case ExchangeLeg::usdc_to_base: return "USDC в базовый токен";
+        case ExchangeLeg::base_to_pt: return "базовый токен в PT";
+        case ExchangeLeg::redeem_pt: return "выкуп PT";
+    }
+    throw std::invalid_argument("Неизвестное направление обмена для вывода");
+}
+
+std::string encode_block(const BlockRef& block) {
+    JsonObject json;
+    json.add("number", std::to_string(block.number));
+    json.add("hash", json_string(block.hash));
+    json.add("parent_hash", json_string(block.parent_hash));
+    json.add("timestamp", std::to_string(block.timestamp));
+    return std::move(json).finish();
+}
+
+std::string encode_position(const Position& position) {
+    JsonObject json;
+    json.add("collateral_pt", amount(position.collateral));
+    json.add("debt_usdc", amount(position.debt));
+    json.add("cash_usdc", amount(position.cash));
+    json.add("open", json_bool(position.open));
+    return std::move(json).finish();
+}
+
+std::string encode_costs(const Costs& costs) {
+    JsonObject json;
+    json.add("protocol_fee_usdc", amount(costs.protocol_fee));
+    json.add("gas_usdc", amount(costs.gas));
+    json.add("slippage_usdc", amount(costs.slippage));
+    return std::move(json).finish();
+}
+
+UInt256 discount_numerator(const HistoricalQuote& prior) {
+    return prior.oracle_amount_out - std::min(prior.oracle_amount_out, prior.pool_amount_out);
+}
+
+std::string encode_fallback(const QuoteFallback& fallback) {
+    JsonObject json;
+    json.add("leg", json_string(leg_name(fallback.leg)));
+    json.add("amount_in", amount(fallback.amount_in));
+    json.add("prior_block", encode_block(fallback.prior.block));
+    json.add("prior_pool_amount_out", amount(fallback.prior.pool_amount_out));
+    json.add("prior_oracle_amount_out", amount(fallback.prior.oracle_amount_out));
+    json.add("discount_numerator", amount(discount_numerator(fallback.prior)));
+    json.add("discount_denominator", amount(fallback.prior.oracle_amount_out));
+    json.add("oracle_amount_out", amount(fallback.oracle_now));
+    json.add("amount_out", amount(fallback.amount_out));
+    return std::move(json).finish();
+}
+
+std::string encode_quote(const std::optional<ExitQuote>& quote) {
+    if (!quote) {
+        return "null";
+    }
+    JsonObject json;
+    json.add("base_amount", amount(quote->base_amount));
+    json.add("usdc_amount", amount(quote->usdc_amount));
+    json.add("fallbacks", json_array(quote->fallbacks, encode_fallback));
+    return std::move(json).finish();
+}
+
+std::string encode_order(const std::optional<Order>& order) {
+    if (!order) {
+        return "null";
+    }
+    JsonObject json;
+    json.add("origin_sequence", std::to_string(order->origin_sequence));
+    json.add("decision_block", encode_block(order->decision_block));
+    json.add("action", json_string(english_action(order->action)));
+    json.add("debt_amount_usdc", amount(order->debt_amount));
+    json.add("collateral_amount_pt", amount(order->collateral_amount));
+    return std::move(json).finish();
+}
+
+std::string encode_operation(const Operation& operation) {
+    JsonObject json;
+    json.add("kind", json_string(operation_name(operation.kind)));
+    json.add("order", encode_order(operation.order));
+    json.add("before", encode_position(operation.before));
+    json.add("after", encode_position(operation.after));
+    json.add("costs", encode_costs(operation.costs));
+    json.add("quote", encode_quote(operation.quote));
+    json.add("reason", json_string(operation.reason));
+    return std::move(json).finish();
+}
+
+std::string encode_decision(const std::optional<Decision>& decision) {
+    if (!decision) {
+        return "null";
+    }
+    const auto& risk = decision->risk;
+    JsonObject json;
+    json.add("action", json_string(english_action(decision->action)));
+    json.add("reason", json_string(decision->reason));
+    json.add("ltv", decimal(risk.ltv));
+    json.add("lower_ltv", decimal(risk.lower));
+    json.add("upper_ltv", decimal(risk.upper));
+    json.add("target_ltv", decimal(risk.target));
+    json.add("effective_target_ltv", decimal(decision->effective_target));
+    json.add("liquidation_probability", decimal(risk.liquidation_probability));
+    json.add("early_exit_usdc", optional_amount(decision->exit_usdc));
+    json.add("hold_to_maturity_usdc", optional_amount(risk.hold_usdc));
+    json.add("debt_amount_usdc", amount(decision->debt_amount));
+    json.add("collateral_amount_pt", amount(decision->collateral_amount));
+    json.add("estimated_costs", encode_costs(decision->costs));
+    return std::move(json).finish();
+}
+
+std::string encode_header(const RunSettings& settings, const JournalContext& context) {
+    JsonObject effective;
+    effective.add("mode", json_string(settings.mode));
+    effective.add("market", json_string(settings.market));
+    effective.add("account", settings.account.empty() ? "null" : json_string(settings.account));
+    effective.add("capital_usdc", amount(settings.capital));
+    effective.add("target_ltv", decimal(settings.target));
+    effective.add("epsilon", decimal(settings.epsilon));
+    effective.add("depeg", settings.has_depeg ? decimal(settings.depeg) : "null");
+    effective.add("interval_minutes", std::to_string(settings.interval_minutes));
+
+    JsonObject header;
+    header.add("type", "\"header\"");
+    header.add("schema_version", "1");
+    header.add("program_version", json_string(context.program_version));
+    header.add("settings", std::move(effective).finish());
+    header.add("network", json_string(context.network));
+    header.add("dataset_version", context.dataset_version.empty() ? "null" :
+                                     json_string(context.dataset_version));
+    header.add("dataset_sha256", context.dataset_sha256.empty() ? "null" :
+                                    json_string(context.dataset_sha256));
+    header.add("start_block", encode_block(context.start_block));
+    header.add("initial_position", encode_position(context.initial_position));
+    header.add("initial_oracle_collateral_usdc",
+               optional_amount(context.initial_oracle_value_of_collateral));
+    header.add("opening_costs", encode_costs(context.opening_costs));
+    header.add("token_amounts", "\"minimal_units\"");
+    return std::move(header).finish();
+}
+
+std::string encode_record(const EventResult& result, const std::optional<UInt256>& value) {
+    const Event& event = result.event;
+    JsonObject json;
+    json.add("type", "\"event\"");
+    json.add("sequence", std::to_string(event.sequence));
+    json.add("kind", json_string(event_kind(event.kind)));
+    json.add("status", json_string(status_name(result.status)));
+    json.add("block", encode_block(event.block));
+    json.add("log_index", event.log_index ? std::to_string(*event.log_index) : "null");
+    json.add("issue", json_string(issue_name(event.issue)));
+    json.add("common_ancestor", event.common_ancestor.empty() ? "null" :
+                                json_string(event.common_ancestor));
+    json.add("position", encode_position(result.position));
+    json.add("oracle_collateral_usdc", optional_amount(value));
+    json.add("cumulative_costs", encode_costs(result.cumulative_costs));
+    json.add("decision", encode_decision(result.decision));
+    json.add("exit_quote", encode_quote(result.exit_quote));
+    json.add("unavailable_leg", result.unavailable_leg ?
+                                json_string(leg_name(*result.unavailable_leg)) : "null");
+    json.add("created_order", encode_order(result.created_order));
+    json.add("pending_order", encode_order(result.pending_order));
+    json.add("operations", json_array(result.operations, encode_operation));
+    json.add("invalidated", json_array(result.invalidated, [](std::uint64_t sequence) {
+        return std::to_string(sequence);
+    }));
+    json.add("recommendation", json_string(result.recommendation));
+    json.add("reason", json_string(result.reason));
+    return std::move(json).finish();
+}
+
+std::string encode_report_fallback(const ReportFallback& fallback) {
+    JsonObject json;
+    json.add("block", encode_block(fallback.block));
+    json.add("exchange", encode_fallback(fallback.exchange));
+    json.add("usdc_amount", amount(fallback.usdc_amount));
+    return std::move(json).finish();
+}
+
+bool is_capital_observation(const EventResult& result) {
+    return result.event.kind != EventKind::interrupted && result.status != EventStatus::duplicate &&
+           result.status != EventStatus::rolled_back && result.status != EventStatus::stream_ended;
+}
+
+std::optional<std::string> equity(const Position& position,
+                                  const std::optional<UInt256>& oracle_collateral) {
+    if (!oracle_collateral && position.collateral != 0) {
+        return std::nullopt;
+    }
+    const UInt256 assets = position.cash + oracle_collateral.value_or(UInt256{});
+    if (assets < position.debt) {
+        return "-" + (position.debt - assets).str();
+    }
+    return (assets - position.debt).str();
+}
+
+Costs total_cost(const Costs& first, const Costs& second) {
+    return {first.protocol_fee + second.protocol_fee, first.gas + second.gas,
+            first.slippage + second.slippage};
+}
+
+struct ReportRow {
+    std::uint64_t sequence;
+    std::int64_t timestamp;
+    std::optional<std::string> marked_equity;
+    std::uint64_t rebalances{};
+    std::uint64_t liquidations{};
+    Costs costs;
+    std::vector<ReportFallback> fallbacks;
+};
+
+ReportRow make_report_row(const EventResult& result, const std::optional<UInt256>& value) {
+    const auto& block = result.event.block;
+    ReportRow row{result.event.sequence, block.timestamp,
+                  is_capital_observation(result) ? equity(result.position, value) : std::nullopt,
+                  0, 0, {}, {}};
+    for (const auto& operation : result.operations) {
+        if (operation.kind == OperationKind::liquidation) {
+            ++row.liquidations;
+        }
+        if (operation.kind != OperationKind::executed && operation.kind != OperationKind::redemption) {
+            continue;
+        }
+        if (operation.order && (operation.order->action == Action::increase_leverage ||
+                                operation.order->action == Action::reduce_leverage)) {
+            ++row.rebalances;
+        }
+        row.costs = total_cost(row.costs, operation.costs);
+        if (operation.quote) {
+            for (const auto& fallback : operation.quote->fallbacks) {
+                row.fallbacks.push_back({block, fallback, operation.quote->usdc_amount});
+            }
+        }
+    }
+    return row;
+}
+
+struct GzipCloser {
+    void operator()(gzFile file) const { gzclose(file); }
+};
+
+void write_line(gzFile file, std::string line) {
+    line += '\n';
+    if (line.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()) ||
+        gzwrite(file, line.data(), static_cast<unsigned>(line.size())) != static_cast<int>(line.size())) {
+        throw std::runtime_error("Не удалось записать журнал gzip");
+    }
+}
+
+bool warning(const EventResult& result) {
+    return result.status == EventStatus::rolled_back || result.status == EventStatus::paused ||
+           result.event.issue == DataIssue::stale_oracle_feed || result.unavailable_leg;
+}
+
+void print_position(std::ostream& output, const Position& position) {
+    output << "залог PT " << position.collateral.str()
+           << ", долг USDC " << position.debt.str() << ", свободные USDC " << position.cash.str();
+}
+
+void print_costs(std::ostream& output, const Costs& costs) {
+    output << "комиссия USDC " << costs.protocol_fee.str() << ", газ USDC " << costs.gas.str()
+           << ", проскальзывание USDC " << costs.slippage.str();
+}
+
+void print_values(std::ostream& output, const Decision& decision) {
+    const auto& risk = decision.risk;
+    output << "LTV " << decimal(risk.ltv) << ", нижняя граница " << decimal(risk.lower)
+           << ", верхняя граница " << decimal(risk.upper)
+           << ", действующая цель " << decimal(decision.effective_target)
+           << ", вероятность ликвидации " << decimal(risk.liquidation_probability);
+    if (decision.exit_usdc) {
+        output << ", остаток при выходе USDC " << decision.exit_usdc->str();
+    }
+    if (risk.hold_usdc) {
+        output << ", остаток в погашение USDC " << risk.hold_usdc->str();
+    }
+    output << ", ";
+    print_costs(output, decision.costs);
+}
+
+}  // namespace
+
+struct RunJournal::Impl {
+    Impl(const RunSettings& settings, const JournalContext& context)
+        : file(gzopen(settings.journal.string().c_str(), "wb")),
+          capital(std::stold(settings.capital.str())), start(context.start_block.timestamp),
+          opening_costs(context.opening_costs),
+          initial_equity(equity(context.initial_position,
+                                context.initial_oracle_value_of_collateral)) {
+        if (!file) {
+            throw std::runtime_error("Не удалось открыть журнал gzip для записи");
+        }
+        write_line(file.get(), encode_header(settings, context));
+    }
+
+    RunReport report() const {
+        RunReport result;
+        result.costs = opening_costs;
+        auto peak = capital;
+        long double max_drawdown = 0;
+        auto final_timestamp = start;
+        const auto mark = [&](const std::optional<std::string>& value, std::int64_t timestamp) {
+            if (!value) {
+                return;
+            }
+            const long double current = std::stold(*value);
+            peak = std::max(peak, current);
+            if (peak > 0) {
+                max_drawdown = std::max(max_drawdown, (peak - current) / peak);
+            }
+            result.final_equity = value;
+            final_timestamp = timestamp;
+        };
+        mark(initial_equity, start);
+        for (const auto& row : rows) {
+            if (invalidated.contains(row.sequence)) {
+                continue;
+            }
+            mark(row.marked_equity, row.timestamp);
+            result.costs = total_cost(result.costs, row.costs);
+            result.rebalances += row.rebalances;
+            result.liquidations += row.liquidations;
+            result.fallbacks.insert(result.fallbacks.end(), row.fallbacks.begin(), row.fallbacks.end());
+        }
+
+        if (peak > 0) {
+            result.max_drawdown = static_cast<double>(max_drawdown);
+        }
+        if (result.final_equity && capital > 0 && final_timestamp > start) {
+            const long double final_value = std::stold(*result.final_equity);
+            if (final_value >= 0) {
+                constexpr long double seconds_per_year = 365 * 24 * 60 * 60;
+                const long double elapsed = static_cast<long double>(final_timestamp) - start;
+                const auto annual = static_cast<double>(
+                    std::pow(final_value / capital, seconds_per_year / elapsed) - 1);
+                if (std::isfinite(annual)) {
+                    result.annual_return = annual;
+                }
+            }
+        }
+        return result;
+    }
+
+    std::unique_ptr<gzFile_s, GzipCloser> file;
+    long double capital;
+    std::int64_t start;
+    Costs opening_costs;
+    std::optional<std::string> initial_equity;
+    std::vector<ReportRow> rows;
+    std::set<std::uint64_t> invalidated;
+    std::optional<RunReport> completed_report;
+};
+
+RunJournal::RunJournal(const RunSettings& settings, const JournalContext& context)
+    : impl_(std::make_unique<Impl>(settings, context)) {}
+
+RunJournal::~RunJournal() = default;
+
+void RunJournal::append(const EventResult& result, const std::optional<UInt256>& value) {
+    if (!impl_->file) {
+        throw std::invalid_argument("Журнал уже закрыт");
+    }
+    auto row = make_report_row(result, value);
+    write_line(impl_->file.get(), encode_record(result, value));
+    impl_->invalidated.insert(result.invalidated.begin(), result.invalidated.end());
+    impl_->rows.push_back(std::move(row));
+}
+
+RunReport RunJournal::finish() {
+    if (!impl_->completed_report) {
+        if (!impl_->file || gzclose(impl_->file.release()) != 0) {
+            throw std::runtime_error("Не удалось завершить запись журнала gzip");
+        }
+        impl_->completed_report = impl_->report();
+    }
+    return *impl_->completed_report;
+}
+
+void write_report(std::ostream& output, const RunReport& report) {
+    JsonObject json;
+    json.add("type", "\"report\"");
+    json.add("annual_return", report.annual_return ? decimal(*report.annual_return) : "null");
+    json.add("max_drawdown", report.max_drawdown ? decimal(*report.max_drawdown) : "null");
+    json.add("rebalances", std::to_string(report.rebalances));
+    json.add("liquidations", std::to_string(report.liquidations));
+    json.add("costs", encode_costs(report.costs));
+    json.add("final_equity_usdc", report.final_equity ? json_string(*report.final_equity) : "null");
+    json.add("fallbacks", json_array(report.fallbacks, encode_report_fallback));
+    output << std::move(json).finish() << '\n';
+}
+
+ConsoleOutput::ConsoleOutput(std::ostream& output, const RunSettings& settings)
+    : output_(output), backtest_(settings.mode == "backtest"),
+      interval_seconds_(static_cast<std::int64_t>(settings.interval_minutes) * 60) {}
+
+void ConsoleOutput::legend() const {
+    output_ << "Время указано в секундах Unix, суммы в минимальных единицах токенов.\n"
+            << "Блок — высота Ethereum, залог PT — количество выданных в обеспечение PT.\n"
+            << "Долг USDC — сумма к погашению, свободные USDC — остаток вне залога.\n"
+            << "LTV — отношение долга к оценке залога по оракулу. Границы и действующая "
+               "цель задают коридор и уровень для изменения плеча.\n"
+            << "Вероятность ликвидации — доля сценариев с превышением порога протокола.\n"
+            << "Остаток при выходе и в погашение — USDC после возврата долга и оплаты расходов.\n"
+            << "Комиссия — сбор протокола, газ — плата сети, проскальзывание — потеря при обмене.\n"
+            << "Ребалансировки и ликвидации — число изменений плеча и ликвидаций принятой ветви.\n"
+            << "Капитал — залог по оракулу и свободные USDC за вычетом долга.\n"
+            << "Годовая доходность — прирост капитала в пересчёте на 365 суток. "
+               "Просадка — наибольшее относительное снижение от предыдущего пика.\n"
+            << "При скидке выход по оракулу умножается на долю, полученную по прошлой котировке.\n";
+}
+
+void ConsoleOutput::append(const EventResult& result) {
+    const auto& block = result.event.block;
+    if (warning(result)) {
+        output_ << '[' << block.timestamp << "] Предупреждение на блоке " << block.number
+                << ". " << result.reason << ". ";
+        print_position(output_, result.position);
+        if (result.decision) {
+            output_ << ", ";
+            print_values(output_, *result.decision);
+        }
+        output_ << '\n';
+    }
+    if (result.decision && result.decision->action != Action::hold) {
+        output_ << '[' << block.timestamp << "] "
+                << (result.recommendation.empty() ? russian_action(result.decision->action)
+                                                   : std::string_view(result.recommendation))
+                << ". " << result.decision->reason << ". ";
+        print_values(output_, *result.decision);
+        output_ << '\n';
+    }
+    for (const auto& operation : result.operations) {
+        if (operation.kind == OperationKind::cancelled ||
+            operation.kind == OperationKind::liquidation) {
+            output_ << '[' << block.timestamp << "] Предупреждение на блоке " << block.number
+                    << ". " << operation.reason << ". ";
+            print_position(output_, operation.after);
+            output_ << '\n';
+        }
+    }
+
+    if (result.event.kind != EventKind::end_block || !is_capital_observation(result)) {
+        return;
+    }
+    ++processed_blocks_;
+    const bool due = backtest_ ? processed_blocks_ == 1 || processed_blocks_ % 1000 == 0
+        : !previous_status_ || (block.timestamp >= *previous_status_ &&
+            static_cast<std::uint64_t>(block.timestamp) -
+            static_cast<std::uint64_t>(*previous_status_) >=
+            static_cast<std::uint64_t>(interval_seconds_));
+    if (due) {
+        output_ << '[' << block.timestamp << "] " << (backtest_ ? "Обработан блок " : "Состояние на блоке ")
+                << block.number << ". ";
+        print_position(output_, result.position);
+        output_ << '\n';
+        previous_status_ = block.timestamp;
+    }
+}
+
+void ConsoleOutput::finish(const RunReport& report, const Position& position) const {
+    output_ << "Итоговое состояние. ";
+    print_position(output_, position);
+    output_ << '\n';
+    if (!backtest_) {
+        return;
+    }
+    if (report.final_equity) {
+        output_ << "Капитал USDC " << *report.final_equity << '\n';
+    }
+    if (report.annual_return) {
+        output_ << "Годовая доходность, доля " << decimal(*report.annual_return) << '\n';
+    }
+    if (report.max_drawdown) {
+        output_ << "Максимальная просадка, доля " << decimal(*report.max_drawdown) << '\n';
+    }
+    output_ << "Ребалансировки " << report.rebalances << ", ликвидации " << report.liquidations << ". ";
+    print_costs(output_, report.costs);
+    output_ << '\n';
+    for (const auto& fallback : report.fallbacks) {
+        const auto& exchange = fallback.exchange;
+        output_ << "Блок " << fallback.block.number << ", обмен " << russian_leg(exchange.leg)
+                << ", блок сравнения " << exchange.prior.block.number
+                << ", выход по оракулу " << exchange.oracle_now.str() << ", скидка "
+                << discount_numerator(exchange.prior).str() << '/'
+                << exchange.prior.oracle_amount_out.str() << ", выручка USDC "
+                << fallback.usdc_amount.str() << '\n';
+    }
+}
+
+}  // namespace defi_risk
