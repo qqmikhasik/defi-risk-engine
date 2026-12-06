@@ -45,5 +45,46 @@ def verify(probe):
     print(f"{len(rows)}/{len(rows)} блоков Morpho совпали в минимальных единицах USDC")
 
 
+
+def verify_quotes():
+    raw = (DATA.parent / "quotes-v1.jsonl").read_bytes()
+    if hashlib.sha256(raw).hexdigest() != "d6d5acbc19f15ea199b8fb7c69600e084bb552e685106be8ed213c2a83025b55":
+        raise ValueError("изменён набор котировок v1")
+    rows = [json.loads(line) for line in raw.splitlines()]
+    positions = [json.loads(line) for line in DATA.read_bytes().splitlines()]
+    if len(rows) != len(positions):
+        raise ValueError("пропущены котировки")
+    for pos, row in zip(positions, rows):
+        sell, swap = row["pt_to_base"], row["base_to_usdc"]
+        if (row["block_number"] != pos["block_number"] or
+                not sell["block_hash"] == swap["block_hash"] == pos["block_hash"] or
+                sell["amount_in"] != pos["collateral"] or sell["amount_out"] != swap["amount_in"] or
+                sell["token_in"] != pos["collateral_token"] or sell["token_out"] != swap["token_in"] or
+                swap["token_out"] != pos["loan_token"] or int(swap["amount_out"]) <= 0):
+            raise ValueError(f"несогласованные обмены на блоке {row['block_number']}")
+    print(f"{len(rows)}/{len(rows)} исторических маршрутов PT → sUSDe → USDC проверены")
+
+
+
+def verify_oracle(probe):
+    raw = (DATA.parent / "oracle-v1.jsonl").read_bytes()
+    if hashlib.sha256(raw).hexdigest() != "bbbdece3f36723e265551882a286072104b4f484c6fab24e7edf0122a409cde0":
+        raise ValueError("изменён набор наблюдений оракула v1")
+    rows = [json.loads(line) for line in raw.splitlines()]
+    blocks = sorted([*range(22720446, 22720456), *range(22300000, 23200000, 10000)])
+    if [row["block_number"] for row in rows] != blocks or len({r["block_hash"] for r in rows}) != 100:
+        raise ValueError("состав 100 исторических блоков изменился")
+    for row in rows:
+        cached = int(row["cache_index"] and row["py_last_block"] == row["block_number"])
+        fields = [row["cumulative_before"], row["cumulative_now"], row["twap_seconds"], row["timestamp"],
+                  row["expiry"], row["sy_index"], row["py_index_stored"], cached, row["scale"]]
+        price = subprocess.check_output([probe, "oracle", *map(str, fields)], text=True).strip()
+        if price != row["price"]:
+            raise ValueError(f"блок {row['block_number']}: расчёт {price}, оракул {row['price']}")
+    print("100/100 цен Pendle совпали с Morpho.price() в целых единицах")
+
+
 if __name__ == "__main__":
     verify(sys.argv[1])
+    verify_quotes()
+    verify_oracle(sys.argv[1])
