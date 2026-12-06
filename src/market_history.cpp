@@ -109,7 +109,10 @@ std::optional<Event> MarketHistory::next() {
         e.accrued_debt = UInt256(field(r,9)); e.liquidated_debt = UInt256(field(r,10));
         e.seized_collateral = UInt256(field(r,11));
     } else if (e.kind == EventKind::end_block || e.kind == EventKind::recovered) {
-        if (auto o = observation(e.block)) e.costs = o->costs;
+        if (auto o = observation(e.block)) {
+            e.costs = o->costs;
+            e.observed_oracle_price = o->oracle;
+        }
         else if (e.issue == DataIssue::none) e.issue = DataIssue::missing_data;
     }
     e.matured = e.block.timestamp >= maturity_;

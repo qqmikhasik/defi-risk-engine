@@ -43,6 +43,12 @@ Dataset::Dataset(const std::filesystem::path& manifest) {
     for (auto b : bytes) { digest += hex[b >> 4]; digest += hex[b & 15]; }
     version = fields.at("version");
     const auto& expected = fields.at("sha256");
+    // Выпущенная в репозитории версия сохраняет привязку даже при одновременной
+    // правке файла и его локального манифеста.
+    constexpr auto control_digest = "8eee9f010b9d16ac5d66a127d1c3b99f371f7c445d88de9e53d4cb9f8cc3a697";
+    if (version == "control-v1" && expected != control_digest)
+        throw std::invalid_argument(path.string() + ": для версии " + version + " ожидаемый SHA-256 " +
+                                    control_digest + ", фактический " + digest + ". Требуется новая версия");
     if (digest != expected) throw std::invalid_argument(path.string() + ": ожидаемый SHA-256 "
                                                          + expected + ", фактический " + digest);
     try {

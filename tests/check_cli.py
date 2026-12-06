@@ -43,6 +43,10 @@ with tempfile.TemporaryDirectory() as tmp:
     report=json.loads(first.stdout.splitlines()[-1])
     full=gzip.decompress((dest/"decisions.jsonl.gz").read_bytes())
     lines=full.splitlines(keepends=True)
+    output=dest/"report.out"
+    output.write_text(first.stdout)
+    subprocess.run([sys.executable,str(example.parent/"tools/check_report.py"),
+                    str(dest/"decisions.jsonl.gz"),str(output)],check=True,capture_output=True)
     assert len(lines)==11
     assert len([json.loads(line) for line in lines])==11
     assert json.loads(run(dest).stdout.splitlines()[-1])==report
@@ -75,4 +79,8 @@ with tempfile.TemporaryDirectory() as tmp:
     data=bytearray(path.read_bytes()); data[-1]^=1; path.write_bytes(data)
     err=run(dest,success=False).stderr
     assert hashlib.sha256(data).hexdigest() in err and "control-v1.sqlite" in err
-    assert (dest/"control-v1.manifest").read_text().split("sha256=")[1].strip() in err
+    manifest=dest/"control-v1.manifest"
+    old=manifest.read_text().split("sha256=")[1].strip()
+    assert old in err
+    manifest.write_text(manifest.read_text().replace(old,hashlib.sha256(data).hexdigest()))
+    assert "Требуется новая версия" in run(dest,success=False).stderr

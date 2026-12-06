@@ -2,7 +2,10 @@
 # на GitHub Pages. Actions закреплены по хешу коммита, версия указана в комментарии.
 name: CI
 
-on: push
+on:
+  push:
+  pull_request:
+    branches: [main]
 
 permissions:
   contents: read
@@ -16,17 +19,21 @@ jobs:
         with:
           persist-credentials: false
       - name: Конфигурация
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DDRE_WARNINGS_AS_ERRORS=ON
       - name: Сборка
         run: cmake --build build --parallel
       - name: Тесты
         run: ctest --test-dir build --output-on-failure
+      - name: Контрольный backtest и независимая сверка отчёта
+        run: |
+          ./build/defi-risk-engine --config examples/control.conf > build/control.out
+          python3 tools/check_report.py decisions.jsonl.gz build/control.out
       - name: Бенчмарк
         run: ./build/bench/morpho_position_bench
 
   docs:
     name: Документация
-    if: github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-24.04
     permissions:

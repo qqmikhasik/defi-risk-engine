@@ -83,6 +83,8 @@ struct Event {
     bool matured{false};                     ///< Срок PT наступил.
     std::optional<Position> observed_position;  ///< Фактическая позиция live.
     Costs costs;                                ///< Расходы операции на текущем блоке.
+    std::optional<UInt256> observed_oracle_price{}; ///< price() Morpho в масштабе 10^36.
+    std::optional<UInt256> observed_log_implied_rate_wad{}; ///< ln implied rate, WAD.
 };
 
 /// @brief Направление обмена в выбранном рынке, включая выкуп PT.

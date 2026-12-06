@@ -353,6 +353,8 @@ std::string encode_record(const EventResult& result, const std::optional<UInt256
     json.add("kind", json_string(event_kind(event.kind)));
     json.add("status", json_string(status_name(result.status)));
     json.add("block", encode_block(event.block));
+    json.add("observed_oracle_price", optional_amount(event.observed_oracle_price));
+    json.add("observed_log_implied_rate_wad", optional_amount(event.observed_log_implied_rate_wad));
     json.add("log_index", event.log_index ? std::to_string(*event.log_index) : "null");
     json.add("issue", json_string(issue_name(event.issue)));
     json.add("common_ancestor", event.common_ancestor.empty() ? "null" :
