@@ -8,6 +8,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <random>
 #include <stdexcept>
 
 namespace defi_risk {
@@ -92,6 +93,87 @@ TEST(TwapRisk, RejectsAnInvalidSamplingContract) {
     const TwapRiskInput input{trades, 7200, 14400, 7200, 0.9};
     EXPECT_THROW(estimate_twap_risk(input, model, {.paths = 0}, 0), std::invalid_argument);
     EXPECT_THROW(estimate_twap_risk(input, model, {.epsilon = 1}, 0), std::invalid_argument);
+}
+
+TEST(TwapWindowAssessment, ComparesFourWindowsOnOneHistoryAndChecksLaterOrigins) {
+    constexpr std::int64_t kDay = 86'400;
+    // Синтетическая ставка постоянна, все квантильные потери и превышения равны нулю.
+    constexpr std::array trades{RateTrade{0, 0.125}};
+    constexpr std::array training{14 * kDay, 15 * kDay};
+    constexpr std::array validation{16 * kDay, 17 * kDay};
+    const auto result = assess_twap_calibration_windows(
+        trades, 18 * kDay, training, validation, 1800, {.paths = 4});
+    EXPECT_EQ(result.selected_days, 1);
+    EXPECT_EQ(result.validation_count, 2U);
+    EXPECT_EQ(result.q99_exceedances, 0U);
+    EXPECT_EQ(result.q999_exceedances, 0U);
+    constexpr std::array<std::int64_t, 4> days{1, 3, 7, 14};
+    for (std::size_t index = 0; index < days.size(); ++index) {
+        EXPECT_EQ(result.training_scores[index].days, days[index]);
+        EXPECT_DOUBLE_EQ(result.training_scores[index].mean_loss, 0.0);
+    }
+}
+
+TEST(TwapWindowAssessment, VerifiesAgainstTheObservedFutureRate) {
+    constexpr std::int64_t kDay = 86'400;
+    constexpr std::array trades{RateTrade{0, 0.125}, RateTrade{16 * kDay + 60, 0.5}};
+    constexpr std::array training{14 * kDay, 15 * kDay};
+    constexpr std::array validation{16 * kDay};
+    const auto result = assess_twap_calibration_windows(
+        trades, 17 * kDay, training, validation, 1800, {.paths = 4});
+    EXPECT_EQ(result.q99_exceedances, 1U);
+    EXPECT_EQ(result.q999_exceedances, 1U);
+    EXPECT_EQ(result.q99_binomial_compatible, false);
+    EXPECT_EQ(result.q999_binomial_compatible, false);
+}
+
+TEST(TwapWindowAssessment, RequiresLaterCompleteValidationHistory) {
+    constexpr std::int64_t kDay = 86'400;
+    constexpr std::array trades{RateTrade{0, 0.125}};
+    constexpr std::array training{14 * kDay, 15 * kDay};
+    constexpr std::array overlapped{15 * kDay + 1};
+    constexpr std::array validation{16 * kDay};
+    EXPECT_THROW(assess_twap_calibration_windows(trades, 17 * kDay, training, overlapped,
+                                                 1800, {.paths = 4}), std::invalid_argument);
+    EXPECT_THROW(assess_twap_calibration_windows(trades, 16 * kDay, training, validation,
+                                                 1800, {.paths = 4}), std::invalid_argument);
+}
+
+TEST(TwapRiskReference, MatchesArchivedBrownianFirstPassageWithoutTwap) {
+    // Синтетические параметры. Аналитические числа получены запуском функций
+    // first_passage_probability_from_ltv и solve_max_ltv_for_budget проекта Pendle PT-Loop.
+    constexpr double kLltv = 0.915;
+    constexpr double kHorizon = 3.0 / (365 * 24);
+    constexpr double kDrift = 0.15;
+    constexpr double kVolatility = 0.4;
+    constexpr std::size_t kPaths = 200'000;
+    constexpr double kReferenceProbability = 0.07359914476625726;
+    constexpr std::array references{std::pair{0.05, 0.901859555275391},
+                                    std::pair{0.0001, 0.8890674449808822}};
+    std::mt19937_64 random(0xcbd09a8b7486c5d1ULL);
+    std::normal_distribution<double> normal;
+    std::exponential_distribution<double> exponential;
+    const double variance = kVolatility * kVolatility * kHorizon;
+    std::vector<double> thresholds;
+    thresholds.reserve(kPaths);
+    for (std::size_t path = 0; path < kPaths; ++path) {
+        const double endpoint = kDrift * kHorizon + std::sqrt(variance) * normal(random);
+        // Условное распределение минимума броуновского моста с заданным концом.
+        const double minimum = (endpoint - std::sqrt(endpoint * endpoint
+                                                     + 2 * variance * exponential(random))) / 2;
+        thresholds.push_back(kLltv * std::exp(minimum));
+    }
+    const EmpiricalLiquidationRisk risk(std::move(thresholds));
+    const auto sampling_error = [](double probability) {
+        return 4 * std::sqrt(probability * (1 - probability) / kPaths);
+    };
+    EXPECT_NEAR(risk.liquidation_probability(0.903), kReferenceProbability,
+                sampling_error(kReferenceProbability));
+    for (const auto& [epsilon, reference] : references) {
+        const double error = sampling_error(epsilon);
+        EXPECT_LE(risk.upper_ltv(epsilon - error), reference);
+        EXPECT_LE(reference, risk.upper_ltv(epsilon + error));
+    }
 }
 
 TEST(TwapRiskSchedule, RecalculatesOnFirstEventTradeAndHourBoundary) {

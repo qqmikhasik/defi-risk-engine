@@ -51,8 +51,9 @@ int run_backtest(const RunSettings& settings, bool step) {
     RunJournal journal(settings,context);
     ConsoleOutput console(std::cout,settings);
     console.legend();
-    std::cout << "Фактор риска: рост долга и depeg. Верхняя граница LTV по сценарию:\n";
-    for (double x : {.01,.02,.05,.10})
+    if (source.uses_twap()) std::cout << "Фактор риска: implied rate Pendle.\n";
+    else std::cout << "Фактор риска: рост долга и depeg. Верхняя граница LTV по сценарию:\n";
+    if (!source.uses_twap()) for (double x : {.01,.02,.05,.10})
         std::cout << "depeg=" << x << " L_U=" << linear_upper_ltv(std::stod(observation->lltv_wad.str())/1e18,
             x,borrow_growth(observation->stress_rate,observation->switch_seconds)) << '\n';
     SimulatedExecution execution;

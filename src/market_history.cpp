@@ -2,6 +2,7 @@
 /// @brief FR-DATA-03/06, FR-POS-05, FR-RISK-08/11/15. Привязка наблюдений к ветви.
 #include "market_history.hpp"
 #include "risk_corridor.hpp"
+#include "protocol_oracle.hpp"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -59,10 +60,18 @@ MarketHistory::MarketHistory(const Dataset& data, const RunSettings& settings) :
     if (data.meta("market") != settings.market)
         throw std::invalid_argument("Рынок " + settings.market + " не найден на блоке " + data.meta("start_block"));
     synthetic_ = data.meta("provenance") == "synthetic";
-    if (!synthetic_ || data.meta("oracle_kind") != "synthetic-linear")
+    const auto oracle_kind = data.meta("oracle_kind");
+    twap_ = oracle_kind == "pendle_pt_to_asset_twap";
+    if (!(synthetic_ && oracle_kind == "synthetic-linear") && !twap_)
         throw std::invalid_argument("Неподдерживаемый компонент оракула " + data.meta("oracle_address"));
-    if (!settings.has_depeg) throw std::invalid_argument("depeg: обязателен для линейного Morpho");
+    if (!twap_ && !settings.has_depeg) throw std::invalid_argument("depeg: обязателен для линейного Morpho");
     maturity_ = std::stoll(data.meta("maturity"));
+    epsilon_ = settings.epsilon;
+    if (twap_) {
+        const auto days = std::stoll(data.meta("calibration_days"));
+        if (days!=1 && days!=3 && days!=7 && days!=14) throw std::invalid_argument("calibration_days: 1, 3, 7 или 14");
+        window_seconds_ = days * 86400;
+    }
     const std::string query = "SELECT b.number,b.hash,b.parent,b.timestamp,d.sequence,d.kind,d.log_index,"
         "d.issue,d.ancestor,l.accrued,l.liquidated,l.seized FROM delivery d JOIN blocks b ON b.hash=d.hash "
         "LEFT JOIN logs l ON l.hash=d.hash AND l.log_index=d.log_index ";
@@ -84,6 +93,19 @@ std::optional<MarketObservation> MarketHistory::observation(const BlockRef& ref)
     auto d = [&](int i){ return finite_number(field(row,i),"наблюдение блока"); };
     MarketObservation o{u(0),u(1),u(2),u(3),d(4),d(5),d(6),d(7),d(8),u(9),
                         {u(11),u(10),u(12)},u(13),u(14)};
+    if (twap_) {
+        auto rows = data_.query("SELECT cumulative_before,cumulative_now,duration,sy_index,py_index,cached,scale "
+                                "FROM pendle_twap WHERE hash=?", {ref.hash});
+        if (rows.empty()) return {};
+        const auto& t=rows[0];
+        const auto duration=std::stoull(field(t,2));
+        if (!duration || duration>std::numeric_limits<std::uint32_t>::max()) return {};
+        PendleTwap state{UInt256(field(t,0)),UInt256(field(t,1)),static_cast<std::uint32_t>(duration),
+            static_cast<std::uint64_t>(ref.timestamp),static_cast<std::uint64_t>(maturity_),
+            UInt256(field(t,3)),UInt256(field(t,4)),field(t,5)=="1"};
+        if (pendle_pt_to_asset(state)*UInt256(field(t,6)) != o.oracle || o.oracle==0) return {};
+        return o;
+    }
     const auto remaining = std::max<std::int64_t>(0, maturity_ - ref.timestamp);
     const auto discount = o.discount_wad * UInt256(remaining) / UInt256(kYear);
     if (discount >= kWad || o.oracle == 0 || o.redemption_den == 0 ||
@@ -98,6 +120,43 @@ std::optional<MarketObservation> MarketHistory::observation(const BlockRef& ref)
     }
     return o;
 }
+bool MarketHistory::uses_twap() const { return twap_; }
+
+std::optional<MarketForecast> MarketHistory::forecast(const Position& p,const Event& e,const MarketObservation& o) {
+    if (!twap_) return {};
+    const bool trade=!data_.query("SELECT 1 FROM rate_trades WHERE hash=? LIMIT 1", {e.block.hash}).empty();
+    // Даже при одинаковой высоте новый хеш не наследует кеш покинутой ветви.
+    const bool changed_branch = !forecast_block_.empty() && frontier_hash_ != e.block.hash &&
+                                frontier_hash_ != e.block.parent_hash;
+    if (!last_forecast_ || changed_branch || twap_forecast_due(e.block.timestamp,forecast_at_,trade)) {
+        const auto since=e.block.timestamp-window_seconds_;
+        const auto rows=data_.query("SELECT timestamp,rate_wad FROM rate_trades WHERE "
+            "number<=CAST(? AS INTEGER) AND timestamp<=CAST(? AS INTEGER) "
+            "AND (timestamp>=CAST(? AS INTEGER) OR timestamp=(SELECT MAX(timestamp) FROM rate_trades WHERE "
+            "timestamp<CAST(? AS INTEGER))) ORDER BY number,log_index",
+            {std::to_string(e.block.number),std::to_string(e.block.timestamp),std::to_string(since),std::to_string(since)});
+        if (rows.empty() || std::stoll(field(rows.front(),0))>since) return {};
+        std::vector<RateTrade> trades;
+        for (const auto& r:rows) trades.push_back({std::stoll(field(r,0)),real(UInt256(field(r,1)))/1e18});
+        const auto seconds=data_.query("SELECT duration FROM pendle_twap WHERE hash=?",{e.block.hash});
+        if (seconds.empty()) return {};
+        TwapRiskInput inputs{trades,e.block.timestamp,maturity_,std::stoll(field(seconds[0],0)),real(o.lltv_wad)/1e18};
+        TwapRiskConfig config;
+        config.epsilon=epsilon_;
+        auto model=calibrate_twap_jumps(trades,since,e.block.timestamp);
+        // FNV-1a над хешем блока стабилен между процессами и не зависит от std::hash.
+        std::uint64_t event_key=14695981039346656037ULL;
+        for (unsigned char c:e.block.hash) event_key=(event_key^c)*1099511628211ULL;
+        last_forecast_=estimate_twap_risk(inputs,model,config,event_key);
+        forecast_at_=e.block.timestamp;
+        forecast_block_=e.block.hash;
+    }
+    frontier_hash_=e.block.hash;
+    const auto value=collateral_value(p.collateral,o.oracle);
+    if (value==0) return {};
+    return MarketForecast{last_forecast_->upper_ltv,last_forecast_->liquidation_probability(real(p.debt)/real(value))};
+}
+
 std::optional<Event> MarketHistory::next() {
     if (cursor_ == records_.size()) return {};
     const auto& r = records_[cursor_++];
@@ -180,7 +239,9 @@ std::optional<RiskAssessment> linear_risk(MarketHistory& market, const RunSettin
     if (e.kind == EventKind::log) return {};
     auto o = market.observation(e.block);
     if (!o) return {};
-    return market_risk(market,*o,market.maturity(),settings,p,e,q);
+    auto forecast=market.forecast(p,e,*o);
+    if (market.uses_twap() && !forecast) return {};
+    return market_risk(market,*o,market.maturity(),settings,p,e,q,forecast);
 }
 
 std::optional<RiskAssessment> market_risk(EventSource& market,const MarketObservation& obs,

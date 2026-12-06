@@ -19,6 +19,8 @@ include(GoogleTest)
 gtest_discover_tests(morpho_position_test)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_test(NAME Network.CommandLineReplay COMMAND ${Python3_EXECUTABLE} -B
+    ${CMAKE_CURRENT_SOURCE_DIR}/check_network_cli.py $<TARGET_FILE:defi-risk-engine>)
 add_test(NAME Network.StreamRecovery COMMAND ${Python3_EXECUTABLE} -B
     ${CMAKE_CURRENT_SOURCE_DIR}/network_stream_test.py)
 set_tests_properties(Network.StreamRecovery PROPERTIES WORKING_DIRECTORY ${PROJECT_SOURCE_DIR})

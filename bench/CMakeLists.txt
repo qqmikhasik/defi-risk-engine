@@ -15,3 +15,13 @@ FetchContent_MakeAvailable(benchmark)
 add_executable(morpho_position_bench morpho_position_bench.cpp)
 target_link_libraries(morpho_position_bench PRIVATE defi_risk_core benchmark::benchmark_main)
 target_compile_options(morpho_position_bench PRIVATE ${DRE_WARNINGS})
+
+add_executable(risk_model_bench risk_model_bench.cpp)
+target_link_libraries(risk_model_bench PRIVATE defi_risk_core benchmark::benchmark_main)
+target_compile_options(risk_model_bench PRIVATE ${DRE_WARNINGS})
+
+foreach(program risk_model_acceptance risk_model_history)
+    add_executable(${program} ${program}.cpp)
+    target_link_libraries(${program} PRIVATE defi_risk_core)
+    target_compile_options(${program} PRIVATE ${DRE_WARNINGS})
+endforeach()

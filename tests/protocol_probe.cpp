@@ -1,5 +1,6 @@
 /// @file Подача исторических целых значений в FR-POS-01/К1, результат для независимой сверки.
 #include "protocol_morpho.hpp"
+#include "protocol_oracle.hpp"
 
 #include <iostream>
 #include <stdexcept>
@@ -7,8 +8,16 @@
 
 int main(int argc, char* argv[]) {
     using defi_risk::UInt256;
-    if (argc != 10) return 2;
+
     try {
+        if (argc == 11 && std::string(argv[1]) == "oracle") {
+            const defi_risk::PendleTwap state{UInt256(argv[2]), UInt256(argv[3]),
+                static_cast<std::uint32_t>(std::stoul(argv[4])), std::stoull(argv[5]),
+                std::stoull(argv[6]), UInt256(argv[7]), UInt256(argv[8]), std::stoi(argv[9]) != 0};
+            std::cout << (defi_risk::pendle_pt_to_asset(state) * UInt256(argv[10])).str() << '\n';
+            return 0;
+        }
+        if (argc != 10) return 2;
         const defi_risk::MorphoMarket market{UInt256(argv[1]), UInt256(argv[2]), UInt256(argv[3]),
                                             std::stoull(argv[4]), std::stoull(argv[5])};
         const auto position = defi_risk::morpho_balances(market, UInt256(argv[6]), UInt256(argv[7]),

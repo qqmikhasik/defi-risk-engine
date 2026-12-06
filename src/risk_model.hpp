@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -65,8 +66,29 @@ struct TwapRiskConfig {
     std::uint64_t seed = 0;                 ///< Начальное состояние генератора.
 };
 
+/// @brief Распределение достижения LLTV по минимальной цене на каждом пути.
+class EmpiricalLiquidationRisk {
+public:
+    /// @brief Строит эмпирическое распределение порогов начального LTV.
+    /// @throws std::invalid_argument если путей нет или пороги не конечны либо отрицательны.
+    explicit EmpiricalLiquidationRisk(std::vector<double> thresholds);
+
+    /// @brief Наибольший представимый начальный LTV с долей достижений не выше epsilon.
+    /// @throws std::invalid_argument если epsilon вне [0, 1).
+    double upper_ltv(double epsilon) const;
+
+    /// @brief Доля путей, на которых достигнут LLTV при начальном LTV.
+    /// @throws std::invalid_argument если LTV отрицательный или не конечный.
+    double liquidation_probability(double initial_ltv) const;
+
+private:
+    std::vector<double> thresholds_;
+};
+
 /// @brief Рыночный прогноз. Один результат используется для любой позиции рынка.
 class TwapRiskResult {
+    EmpiricalLiquidationRisk risk_;
+
 public:
     double upper_ltv;      ///< Верхняя граница LTV по допустимой доле путей.
     double max_twap_q99;   ///< Эмпирический квантиль 0,99 максимума TWAP.
@@ -77,12 +99,11 @@ public:
     double liquidation_probability(double initial_ltv) const;
 
 private:
-    TwapRiskResult() = default;
+    TwapRiskResult(std::vector<double> thresholds, double epsilon, double q99, double q999);
 
     friend TwapRiskResult estimate_twap_risk(const TwapRiskInput&, const TwapJumpModel&,
                                            const TwapRiskConfig&, std::uint64_t);
 
-    std::vector<double> path_thresholds_;
 };
 
 /// @brief Прогноз из рыночного снимка. Поток зависит от seed, event_id и номера пути.
@@ -91,6 +112,35 @@ private:
 /// @throws std::invalid_argument если снимок или настройки непригодны.
 TwapRiskResult estimate_twap_risk(const TwapRiskInput& input, const TwapJumpModel& model,
                                 const TwapRiskConfig& config, std::uint64_t event_id);
+
+/// @brief Средняя квантильная потеря на участке выбора окна.
+struct TwapWindowScore {
+    std::int64_t days;   ///< Длина окна сделок в днях.
+    double mean_loss;    ///< Среднее по прогнозам и двум уровням квантилей.
+};
+
+/// @brief Результаты выбора окна и проверки превышений на более позднем участке.
+struct TwapCalibrationAssessment {
+    std::array<TwapWindowScore, 4> training_scores;  ///< Потери для окон 1, 3, 7 и 14 суток.
+    std::int64_t selected_days;                      ///< Выбранная длина окна, при равенстве меньшая.
+    std::size_t validation_count;                    ///< Число проверенных прогнозов.
+    std::size_t q99_exceedances;                     ///< Число превышений квантиля 0,99.
+    std::size_t q999_exceedances;                    ///< Число превышений квантиля 0,999.
+    std::optional<bool> q99_binomial_compatible;     ///< Двусторонняя проверка уровня 5% для 0,01.
+    std::optional<bool> q999_binomial_compatible;    ///< Двусторонняя проверка уровня 5% для 0,001.
+};
+
+/// @brief Сравнение окон на одинаковых моментах и проверка на отдельном участке (К3).
+/// @details История подтверждена до observed_through. Для каждого прогноза нужны
+/// 14 суток прошлых данных и следующие 3 часа. История будущего не входит в прогноз.
+/// Биномиальная проверка выполняется для непересекающихся трёхчасовых прогнозов
+/// при допущении, что превышения независимы.
+/// @throws std::invalid_argument если участки пересекаются или данных недостаточно.
+TwapCalibrationAssessment assess_twap_calibration_windows(
+    std::span<const RateTrade> trades, std::int64_t observed_through,
+    std::span<const std::int64_t> training_origins,
+    std::span<const std::int64_t> validation_origins, std::int64_t twap_seconds,
+    const TwapRiskConfig& config);
 
 /// @brief Требуется ли расчёт на событии сделки или по прошествии часа.
 bool twap_forecast_due(std::int64_t as_of, std::optional<std::int64_t> last_forecast,

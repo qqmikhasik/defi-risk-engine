@@ -3,6 +3,7 @@
 #pragma once
 #include "event_engine.hpp"
 #include "sqlite_input.hpp"
+#include "risk_model.hpp"
 #include "run_settings.hpp"
 #include <map>
 
@@ -35,6 +36,10 @@ public:
     std::optional<MarketObservation> observation(const BlockRef&) const;
     /// Первый блок входного набора.
     BlockRef start() const;
+    /// Вид оракула, распознанный при импорте.
+    bool uses_twap() const;
+    /// Рыночный прогноз для текущего LTV по истории, доступной к этому блоку.
+    std::optional<MarketForecast> forecast(const Position&, const Event&, const MarketObservation&);
     /// Время погашения выбранного рынка.
     std::int64_t maturity() const;
 private:
@@ -42,7 +47,12 @@ private:
     std::vector<DbRow> records_;
     std::size_t cursor_{};
     std::int64_t maturity_{};
-    bool synthetic_{};
+    bool synthetic_{}, twap_{};
+    double epsilon_{};
+    std::int64_t window_seconds_{};
+    std::optional<TwapRiskResult> last_forecast_;
+    std::optional<std::int64_t> forecast_at_;
+    std::string forecast_block_, frontier_hash_;
 };
 /// Стоимость залога в минимальных единицах USDC по price() Morpho.
 UInt256 collateral_value(UInt256 collateral, UInt256 oracle);

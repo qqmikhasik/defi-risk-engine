@@ -10,6 +10,7 @@
 
 #include "morpho_position.hpp"
 #include "run_backtest.hpp"
+#include "network_run.hpp"
 
 namespace {
 
@@ -39,8 +40,11 @@ int main(int argc, char* argv[]) {
                 throw std::invalid_argument("Использование: defi-risk-engine --config <файл> [--step]");
             const auto settings = defi_risk::read_settings(argv[2]);
             defi_risk::install_stop_signals();
-            if (settings.mode == "backtest") return defi_risk::run_backtest(settings, argc == 4);
-            throw std::invalid_argument("Сетевой адаптер для этого режима ещё не подключён");
+            if (settings.mode == "backtest" && settings.recording.empty())
+                return defi_risk::run_backtest(settings, argc == 4);
+            if (argc == 4) throw std::invalid_argument("--step доступен для фиксированного SQLite");
+            if (settings.mode == "backtest") return defi_risk::replay_recording(settings);
+            return defi_risk::run_network(settings);
         } catch (const std::exception& error) {
             std::cerr << "Ошибка: " << error.what() << '\n';
             return 1;
