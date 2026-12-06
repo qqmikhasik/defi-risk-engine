@@ -12,7 +12,12 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # Предупреждения для собственного кода; на зависимости не распространяются.
 set(DRE_WARNINGS -Wall -Wextra -Wpedantic)
 
-add_library(defi_risk_core src/morpho_position.cpp src/risk_corridor.cpp)
+add_library(defi_risk_core src/morpho_position.cpp src/risk_corridor.cpp src/protocol_uint.cpp
+    src/risk_model.cpp src/sqlite_input.cpp src/run_settings.cpp)
+# Уже поставляемые в Linux библиотеки, загрузка пакетов при сборке не нужна.
+find_library(DRE_SQLITE NAMES sqlite3 libsqlite3.so.0 REQUIRED)
+find_library(DRE_CRYPTO NAMES crypto libcrypto.so.3 REQUIRED)
+target_link_libraries(defi_risk_core PRIVATE ${DRE_SQLITE} ${DRE_CRYPTO})
 target_include_directories(defi_risk_core PUBLIC src)
 target_compile_options(defi_risk_core PRIVATE ${DRE_WARNINGS})
 
