@@ -7,12 +7,16 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <utility>
 
 namespace defi_risk {
 namespace {
 
 constexpr double kSecondsPerYear = 365.0 * 24 * 60 * 60;
 constexpr std::int64_t kSecondsPerHour = 3600;
+constexpr std::int64_t kSecondsPerDay = 24 * kSecondsPerHour;
+constexpr std::int64_t kValidationHorizon = 3 * kSecondsPerHour;
+constexpr std::array<std::int64_t, 4> kCalibrationDays{1, 3, 7, 14};
 constexpr std::uint64_t kModelVersion = 1;
 constexpr std::uint64_t kStreamIncrement = 0x9e3779b97f4a7c15ULL;
 
@@ -38,6 +42,14 @@ std::uint64_t mix(std::uint64_t value) {
     value = (value ^ (value >> 30)) * 0xbf58476d1ce4e5b9ULL;
     value = (value ^ (value >> 27)) * 0x94d049bb133111ebULL;
     return value ^ (value >> 31);
+}
+
+std::uint64_t stream_for_event(std::uint64_t seed, std::uint64_t event_id) {
+    return mix(mix(kModelVersion) ^ mix(seed) ^ event_id);
+}
+
+std::uint64_t stream_for_path(std::uint64_t event_stream, std::size_t path) {
+    return mix(event_stream + path * kStreamIncrement);
 }
 
 double uniform_open(std::uint64_t& state) {
@@ -167,19 +179,21 @@ TwapJumpModel calibrate_twap_jumps(std::span<const RateTrade> trades,
 
 class TwapSimulator {
 public:
-    TwapSimulator(const TwapRiskInput& input, const TwapJumpModel& model, double horizon)
-        : model_(model), horizon_(horizon), window_(static_cast<double>(input.twap_seconds)),
-          remaining_(static_cast<double>(input.maturity - input.as_of)) {
-        const auto first = after_time(input.trades, input.as_of - input.twap_seconds);
-        if (first == input.trades.begin()) {
+    TwapSimulator(std::span<const RateTrade> trades, std::int64_t as_of,
+                  std::int64_t window, const TwapJumpModel& model, double horizon,
+                  std::int64_t seconds_to_maturity = 0)
+        : model_(model), horizon_(horizon), window_(static_cast<double>(window)),
+          remaining_(static_cast<double>(seconds_to_maturity)) {
+        const auto first = after_time(trades, as_of - window);
+        if (first == trades.begin()) {
             throw std::invalid_argument("Нет ставки на начало окна TWAP");
         }
         start_left_rate_ = (first - 1)->log_implied_rate;
         double rate = start_left_rate_;
         double time = -window_;
         double area = 0;
-        for (auto trade = first; trade != input.trades.end(); ++trade) {
-            const double timestamp = static_cast<double>(trade->timestamp - input.as_of);
+        for (auto trade = first; trade != trades.end(); ++trade) {
+            const double timestamp = static_cast<double>(trade->timestamp - as_of);
             area += rate * (timestamp - time);
             time = timestamp;
             rate = trade->log_implied_rate;
@@ -273,16 +287,52 @@ private:
     double start_average_ = 0;
 };
 
-double TwapRiskResult::liquidation_probability(double initial_ltv) const {
+EmpiricalLiquidationRisk::EmpiricalLiquidationRisk(std::vector<double> thresholds)
+    : thresholds_(std::move(thresholds)) {
+    if (thresholds_.empty() || std::any_of(thresholds_.begin(), thresholds_.end(), [](double value) {
+            return value < 0 || !std::isfinite(value);
+        })) {
+        throw std::invalid_argument("Нет порогов ликвидации или отдельные пороги недопустимы");
+    }
+    std::sort(thresholds_.begin(), thresholds_.end());
+}
+
+double EmpiricalLiquidationRisk::upper_ltv(double epsilon) const {
+    if (!(epsilon >= 0 && epsilon < 1)) {
+        throw std::invalid_argument("Допустимая вероятность должна быть в интервале [0, 1)");
+    }
+    const auto count = thresholds_.size();
+    const auto paths = static_cast<double>(count);
+    auto allowed_hits = std::min(count - 1, static_cast<std::size_t>(epsilon * paths));
+    if (allowed_hits + 1 < count && static_cast<double>(allowed_hits + 1) / paths <= epsilon) {
+        ++allowed_hits;
+    }
+    if (static_cast<double>(allowed_hits) / paths > epsilon) {
+        --allowed_hits;
+    }
+    // Равенство порогу уже считается достижением; берём предыдущий представимый LTV.
+    return std::nextafter(thresholds_[allowed_hits], 0.0);
+}
+
+double EmpiricalLiquidationRisk::liquidation_probability(double initial_ltv) const {
     if (!std::isfinite(initial_ltv) || initial_ltv < 0) {
         throw std::invalid_argument("Начальный LTV должен быть конечным и неотрицательным");
     }
     if (initial_ltv == 0) {
         return 0;
     }
-    const auto hits = std::upper_bound(path_thresholds_.begin(), path_thresholds_.end(), initial_ltv)
-                    - path_thresholds_.begin();
-    return static_cast<double>(hits) / static_cast<double>(path_thresholds_.size());
+    const auto hits = std::upper_bound(thresholds_.begin(), thresholds_.end(), initial_ltv)
+                    - thresholds_.begin();
+    return static_cast<double>(hits) / static_cast<double>(thresholds_.size());
+}
+
+TwapRiskResult::TwapRiskResult(std::vector<double> thresholds, double epsilon,
+                               double q99, double q999)
+    : risk_(std::move(thresholds)), upper_ltv(risk_.upper_ltv(epsilon)),
+      max_twap_q99(q99), max_twap_q999(q999) {}
+
+double TwapRiskResult::liquidation_probability(double initial_ltv) const {
+    return risk_.liquidation_probability(initial_ltv);
 }
 
 TwapRiskResult estimate_twap_risk(const TwapRiskInput& input, const TwapJumpModel& model,
@@ -297,37 +347,174 @@ TwapRiskResult estimate_twap_risk(const TwapRiskInput& input, const TwapJumpMode
         throw std::invalid_argument("История TWAP пуста или содержит будущую сделку");
     }
 
-    TwapSimulator simulator(input, model, static_cast<double>(config.horizon_seconds));
-    TwapRiskResult result;
-    result.path_thresholds_.reserve(config.paths);
+    TwapSimulator simulator(input.trades, input.as_of, input.twap_seconds, model,
+                            static_cast<double>(config.horizon_seconds), input.maturity - input.as_of);
+    std::vector<double> thresholds;
+    thresholds.reserve(config.paths);
     std::vector<double> max_twap;
     max_twap.reserve(config.paths);
 
     // Для пуска с LTV = L максимум LTV на пути равен L * price(0) / min(price).
     // Сохраняем первое значение начального LTV, при котором каждый путь достигает LLTV.
-    const auto market_stream = mix(mix(kModelVersion) ^ mix(config.seed) ^ event_id);
+    const auto market_stream = stream_for_event(config.seed, event_id);
     const double initial_discount = simulator.start_log_discount_seconds();
     for (std::size_t path = 0; path < config.paths; ++path) {
-        const auto maxima = simulator.run(mix(market_stream + path * kStreamIncrement));
+        const auto maxima = simulator.run(stream_for_path(market_stream, path));
         const double threshold = input.lltv * std::exp(
             (initial_discount - maxima.log_discount_seconds) / kSecondsPerYear);
-        result.path_thresholds_.push_back(threshold);
+        thresholds.push_back(threshold);
         max_twap.push_back(maxima.twap);
     }
 
-    std::sort(result.path_thresholds_.begin(), result.path_thresholds_.end());
-    const double paths = static_cast<double>(config.paths);
-    auto allowed_hits = std::min(config.paths - 1, static_cast<std::size_t>(config.epsilon * paths));
-    if (allowed_hits + 1 < config.paths && static_cast<double>(allowed_hits + 1) / paths <= config.epsilon) {
-        ++allowed_hits;
+    const double q99 = empirical_quantile(max_twap, 99, 100);
+    const double q999 = empirical_quantile(max_twap, 999, 1000);
+    return TwapRiskResult(std::move(thresholds), config.epsilon, q99, q999);
+}
+
+namespace {
+
+double observed_twap_max(std::span<const RateTrade> trades, std::int64_t origin,
+                         std::int64_t window_seconds) {
+    const auto left = after_time(trades, origin - window_seconds);
+    const auto end = after_time(trades, origin + kValidationHorizon);
+    const auto window = static_cast<double>(window_seconds);
+    std::vector<RateChange> curve{{-window, (left - 1)->log_implied_rate}};
+    std::vector<double> integrals{0};
+    std::vector<double> knots{0, kValidationHorizon};
+    for (auto trade = left; trade != end; ++trade) {
+        const auto offset = static_cast<double>(trade->timestamp - origin);
+        integrals.push_back(integrals.back() + curve.back().rate * (offset - curve.back().timestamp));
+        curve.push_back({offset, trade->log_implied_rate});
+        if (offset > 0) {
+            knots.push_back(offset);
+        }
+        if (offset + window < kValidationHorizon) {
+            knots.push_back(offset + window);
+        }
     }
-    if (static_cast<double>(allowed_hits) / paths > config.epsilon) {
-        --allowed_hits;
+
+    const auto integral = [&curve, &integrals](double time) {
+        const auto point = std::upper_bound(curve.begin(), curve.end(), time,
+                                            [](double offset, const RateChange& change) {
+                                                return offset < change.timestamp;
+                                            }) - 1;
+        const auto index = static_cast<std::size_t>(point - curve.begin());
+        return integrals[index] + point->rate * (time - point->timestamp);
+    };
+    double maximum = -std::numeric_limits<double>::infinity();
+    for (const double time : knots) {
+        maximum = std::max(maximum, (integral(time) - integral(time - window)) / window);
     }
-    // Равенство порогу уже считается достижением; берём предыдущий представимый LTV.
-    result.upper_ltv = std::nextafter(result.path_thresholds_[allowed_hits], 0.0);
-    result.max_twap_q99 = empirical_quantile(max_twap, 99, 100);
-    result.max_twap_q999 = empirical_quantile(max_twap, 999, 1000);
+    return maximum;
+}
+
+struct RateQuantiles {
+    double q99;
+    double q999;
+};
+
+RateQuantiles predict_twap_quantiles(std::span<const RateTrade> trades, std::int64_t origin,
+                                     std::int64_t twap_seconds, std::int64_t calibration_days,
+                                     const TwapRiskConfig& config) {
+    const auto known_count = static_cast<std::size_t>(after_time(trades, origin) - trades.begin());
+    const auto known = trades.first(known_count);
+    const auto model = calibrate_twap_jumps(known, origin - calibration_days * kSecondsPerDay, origin);
+    TwapSimulator simulator(known, origin, twap_seconds, model, kValidationHorizon);
+    const auto event_stream = stream_for_event(config.seed, static_cast<std::uint64_t>(origin));
+    std::vector<double> maxima;
+    maxima.reserve(config.paths);
+    for (std::size_t path = 0; path < config.paths; ++path) {
+        maxima.push_back(simulator.run(stream_for_path(event_stream, path)).twap);
+    }
+    return {empirical_quantile(maxima, 99, 100), empirical_quantile(maxima, 999, 1000)};
+}
+
+double quantile_loss(double observed, double predicted, double quantile) {
+    const double residual = observed - predicted;
+    return residual >= 0 ? quantile * residual : (quantile - 1) * residual;
+}
+
+// Два точных биномиальных хвоста для двусторонней проверки уровня 5%.
+bool binomial_compatible(std::size_t trials, std::size_t successes, double probability) {
+    const double log_p = std::log(probability);
+    const double log_complement = std::log1p(-probability);
+    double log_mass = static_cast<double>(trials) * log_complement;
+    double cdf_before = -std::numeric_limits<double>::infinity();
+    double cdf_at = log_mass;
+    for (std::size_t count = 1; count <= successes; ++count) {
+        cdf_before = cdf_at;
+        log_mass += std::log(static_cast<double>(trials - count + 1))
+                  - std::log(static_cast<double>(count)) + log_p - log_complement;
+        const double scale = std::max(cdf_before, log_mass);
+        cdf_at = scale + std::log1p(std::exp(std::min(cdf_before, log_mass) - scale));
+    }
+    constexpr double kTailLimit = 0.025;
+    return std::exp(cdf_at) >= kTailLimit && -std::expm1(cdf_before) >= kTailLimit;
+}
+
+}  // namespace
+
+TwapCalibrationAssessment assess_twap_calibration_windows(
+    std::span<const RateTrade> trades, std::int64_t observed_through,
+    std::span<const std::int64_t> training_origins,
+    std::span<const std::int64_t> validation_origins, std::int64_t twap_seconds,
+    const TwapRiskConfig& config) {
+    validate_trades(trades);
+    if (twap_seconds <= 0 || config.paths == 0 || trades.empty()
+        || observed_through < kValidationHorizon || trades.back().timestamp > observed_through) {
+        throw std::invalid_argument("Недопустимые данные для сравнения окон");
+    }
+    const auto min_origin = std::max(twap_seconds, kCalibrationDays.back() * kSecondsPerDay);
+    const auto valid_origins = [trades, min_origin, observed_through](
+                                   std::span<const std::int64_t> origins) {
+        return !origins.empty() && std::is_sorted(origins.begin(), origins.end())
+            && std::adjacent_find(origins.begin(), origins.end()) == origins.end()
+            && origins.front() >= min_origin && origins.front() - min_origin >= trades.front().timestamp
+            && origins.back() <= observed_through - kValidationHorizon;
+    };
+    if (!valid_origins(training_origins) || !valid_origins(validation_origins)
+        || training_origins.back() + kValidationHorizon > validation_origins.front()) {
+        throw std::invalid_argument("Для выбора окна нужны полные непересекающиеся участки истории");
+    }
+
+    TwapCalibrationAssessment result{};
+    for (std::size_t index = 0; index < kCalibrationDays.size(); ++index) {
+        result.training_scores[index].days = kCalibrationDays[index];
+    }
+    for (const auto origin : training_origins) {
+        const auto observed = observed_twap_max(trades, origin, twap_seconds);
+        for (auto& score : result.training_scores) {
+            const auto [q99, q999] = predict_twap_quantiles(trades, origin, twap_seconds, score.days, config);
+            score.mean_loss += (quantile_loss(observed, q99, 0.99)
+                              + quantile_loss(observed, q999, 0.999)) / 2;
+        }
+    }
+    for (auto& score : result.training_scores) {
+        score.mean_loss /= static_cast<double>(training_origins.size());
+    }
+    const auto selected = std::min_element(result.training_scores.begin(), result.training_scores.end(),
+                                           [](const TwapWindowScore& lhs, const TwapWindowScore& rhs) {
+                                               return lhs.mean_loss < rhs.mean_loss;
+                                           });
+    result.selected_days = selected->days;
+    result.validation_count = validation_origins.size();
+    for (const auto origin : validation_origins) {
+        const auto observed = observed_twap_max(trades, origin, twap_seconds);
+        const auto [q99, q999] = predict_twap_quantiles(trades, origin, twap_seconds,
+                                                       result.selected_days, config);
+        result.q99_exceedances += observed > q99;
+        result.q999_exceedances += observed > q999;
+    }
+    const auto overlap = std::adjacent_find(
+        validation_origins.begin(), validation_origins.end(), [](std::int64_t earlier, std::int64_t later) {
+            return later - earlier < kValidationHorizon;
+        });
+    if (overlap == validation_origins.end()) {
+        result.q99_binomial_compatible = binomial_compatible(result.validation_count,
+                                                              result.q99_exceedances, 0.01);
+        result.q999_binomial_compatible = binomial_compatible(result.validation_count,
+                                                               result.q999_exceedances, 0.001);
+    }
     return result;
 }
 
