@@ -348,6 +348,20 @@ std::string encode_header(const RunSettings& settings, const JournalContext& con
     return std::move(header).finish();
 }
 
+std::string encode_observed_risk(const std::optional<ObservedRisk>& risk) {
+    if (!risk) {
+        return "null";
+    }
+    JsonObject json;
+    json.add("ltv", decimal(risk->ltv));
+    json.add("health_factor", decimal(risk->health_factor));
+    json.add("upper_ltv", risk->upper_ltv ? decimal(*risk->upper_ltv) : "null");
+    json.add("liquidation_probability", risk->liquidation_probability ?
+             decimal(*risk->liquidation_probability) : "null");
+    json.add("warning", json_string(risk->warning));
+    return std::move(json).finish();
+}
+
 std::string encode_record(const EventResult& result, const std::optional<UInt256>& value) {
     const Event& event = result.event;
     JsonObject json;
@@ -366,6 +380,7 @@ std::string encode_record(const EventResult& result, const std::optional<UInt256
     json.add("oracle_collateral_usdc", optional_amount(value));
     json.add("cumulative_costs", encode_costs(result.cumulative_costs));
     json.add("decision", encode_decision(result.decision));
+    json.add("observed_risk", encode_observed_risk(result.observed_risk));
     json.add("exit_quote", encode_quote(result.exit_quote));
     json.add("unavailable_leg", result.unavailable_leg ?
                                 json_string(leg_name(*result.unavailable_leg)) : "null");
@@ -466,6 +481,19 @@ bool warning(const EventResult& result) {
 void print_position(std::ostream& output, const Position& position) {
     output << "залог PT " << position.collateral.str()
            << ", долг USDC " << position.debt.str() << ", свободные USDC " << position.cash.str();
+}
+
+void print_observed_risk(std::ostream& output, const ObservedRisk& risk) {
+    output << ", LTV " << decimal(risk.ltv) << ", HF " << decimal(risk.health_factor);
+    if (risk.upper_ltv) {
+        output << ", верхняя граница " << decimal(*risk.upper_ltv);
+    }
+    if (risk.liquidation_probability) {
+        output << ", вероятность ликвидации " << decimal(*risk.liquidation_probability);
+    }
+    if (!risk.warning.empty()) {
+        output << ". " << risk.warning;
+    }
 }
 
 void print_costs(std::ostream& output, const Costs& costs) {
@@ -635,6 +663,8 @@ void ConsoleOutput::append(const EventResult& result) {
         if (result.decision) {
             output_ << ", ";
             print_values(output_, *result.decision);
+        } else if (result.observed_risk) {
+            print_observed_risk(output_, *result.observed_risk);
         }
         output_ << '\n';
     }
@@ -669,6 +699,9 @@ void ConsoleOutput::append(const EventResult& result) {
         output_ << '[' << block.timestamp << "] " << (backtest_ ? "Обработан блок " : "Состояние на блоке ")
                 << block.number << ". ";
         print_position(output_, result.position);
+        if (result.observed_risk) {
+            print_observed_risk(output_, *result.observed_risk);
+        }
         output_ << '\n';
         previous_status_ = block.timestamp;
     }

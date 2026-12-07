@@ -297,12 +297,22 @@ enum class EventStatus {
     stream_ended,     ///< Вход закончился с ожидающим приказом.
 };
 
+/// @brief Рыночные показатели, доступные отдельно от решения по позиции.
+struct ObservedRisk {
+    double ltv{};                                   ///< Долг относительно стоимости залога по оракулу.
+    double health_factor{};                         ///< Допустимый долг относительно фактического.
+    std::optional<double> upper_ltv{};                ///< Верхняя граница по подтверждённому прогнозу.
+    std::optional<double> liquidation_probability{};  ///< Вероятность по тому же прогнозу.
+    std::string warning;                             ///< Ограничения статистической калибровки.
+};
+
 /// @brief Единая запись для журнала, консоли и отчёта.
 struct EventResult {
     Event event;                             ///< Входное событие.
     EventStatus status{EventStatus::applied};  ///< Статус обработки.
     Position position;                       ///< Итоговые балансы.
     Costs cumulative_costs;                  ///< Расходы принятой ветви.
+    std::optional<ObservedRisk> observed_risk{};  ///< Риск по доступным входам, даже когда решение отложено.
     std::optional<Decision> decision;        ///< Решение, если принято.
     std::optional<Order> created_order;      ///< Новый приказ, если сформирован.
     std::optional<Order> pending_order;      ///< Приказ, ожидающий следующего блока.

@@ -5,6 +5,8 @@
 
 #include "market_history.hpp"
 #include "protocol_morpho.hpp"
+#include "protocol_oracle.hpp"
+#include "risk_model.hpp"
 #include "run_backtest.hpp"
 #include "run_journal.hpp"
 
@@ -13,8 +15,11 @@
 #include <cmath>
 #include <csignal>
 #include <iostream>
+#include <iterator>
+#include <limits>
 #include <map>
 #include <memory>
+#include <set>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -34,6 +39,7 @@ namespace {
 constexpr std::string_view kMissing = "-";
 constexpr std::string_view kUsdc = "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48";
 const UInt256 kWad(1000000000000000000ULL);
+constexpr std::int64_t kCalibrationSeconds = 14 * 24 * 60 * 60;
 constexpr std::int64_t kYear = 365 * 24 * 60 * 60;
 
 class Stopped {};
@@ -222,6 +228,9 @@ struct Snapshot {
     std::string loan_token;
     std::string market_id;
     std::string oracle_type;
+    std::string oracle_address;
+    std::optional<std::uint32_t> twap_duration;
+    bool price_verified{false};
     UInt256 oracle;
     UInt256 collateral;
     UInt256 borrow_shares;
@@ -237,7 +246,12 @@ std::optional<MarketObservation> risk_inputs(const std::vector<std::string>& row
     if (!observation.log_implied_rate || !observation.expiry) {
         return std::nullopt;
     }
-    for (std::size_t index = 30; index <= 39; ++index) {
+    const bool twap = observation.oracle_type == "pendle_pt_to_asset_twap";
+    if (twap && !observation.price_verified) {
+        return std::nullopt;
+    }
+    const std::size_t last_required = twap ? 35 : 39;
+    for (std::size_t index = 30; index <= last_required; ++index) {
         if (row.at(index) == kMissing) {
             return std::nullopt;
         }
@@ -252,14 +266,37 @@ std::optional<MarketObservation> risk_inputs(const std::vector<std::string>& row
     inputs.rebalance_cost = UInt256(row.at(33));
     inputs.redemption_num = UInt256(row.at(34));
     inputs.redemption_den = UInt256(row.at(35));
-    inputs.stress_rate = finite_number(row.at(36), "стрессовая ставка");
-    inputs.switch_seconds = finite_number(row.at(37), "срок переключения оракула");
-    inputs.base_price = UInt256(row.at(38));
-    inputs.discount_wad = UInt256(row.at(39));
+    if (!twap) {
+        inputs.stress_rate = finite_number(row.at(36), "стрессовая ставка");
+        inputs.switch_seconds = finite_number(row.at(37), "срок переключения оракула");
+        inputs.base_price = UInt256(row.at(38));
+        inputs.discount_wad = UInt256(row.at(39));
+    }
     if (inputs.redemption_den == 0) {
         throw std::invalid_argument("Нулевой знаменатель коэффициента при погашении PT");
     }
     return inputs;
+}
+
+bool verify_twap_price(const std::vector<std::string>& row, const BlockRef& header,
+                       const Snapshot& snapshot) {
+    if (!snapshot.twap_duration || !snapshot.expiry || row.size() < 48 ||
+        header.timestamp < 0 || *snapshot.expiry < 0) {
+        return false;
+    }
+    for (std::size_t index = 42; index <= 47; ++index) {
+        if (row.at(index) == kMissing) {
+            return false;
+        }
+    }
+    if (row.at(46) != "0" && row.at(46) != "1") {
+        return false;
+    }
+    PendleTwap inputs{UInt256(row.at(42)), UInt256(row.at(43)), *snapshot.twap_duration,
+                      static_cast<std::uint64_t>(header.timestamp),
+                      static_cast<std::uint64_t>(*snapshot.expiry), UInt256(row.at(44)),
+                      UInt256(row.at(45)), row.at(46) == "1"};
+    return pendle_pt_to_asset(inputs) * UInt256(row.at(47)) == snapshot.oracle;
 }
 
 Snapshot snapshot_at(const std::vector<std::string>& row, const BlockRef& header) {
@@ -267,6 +304,7 @@ Snapshot snapshot_at(const std::vector<std::string>& row, const BlockRef& header
     snapshot.loan_token = row.at(13);
     snapshot.market_id = row.at(28);
     snapshot.oracle_type = row.at(15);
+    snapshot.oracle_address = row.size() > 41 ? row.at(41) : "-";
     snapshot.oracle = UInt256(row.at(16));
     snapshot.collateral = UInt256(row.at(17));
     snapshot.borrow_shares = UInt256(row.at(18));
@@ -275,6 +313,18 @@ Snapshot snapshot_at(const std::vector<std::string>& row, const BlockRef& header
     snapshot.lltv = UInt256(row.at(23));
     if (row.at(24) != kMissing) {
         snapshot.expiry = integer<std::int64_t>(row.at(24));
+    }
+    if (row.at(25) != kMissing) {
+        const auto duration = integer<std::uint32_t>(row.at(25));
+        if (duration > 0) {
+            snapshot.twap_duration = duration;
+        }
+    }
+    if (snapshot.oracle_type == "pendle_pt_to_asset_twap") {
+        snapshot.price_verified = verify_twap_price(row, header, snapshot);
+    } else {
+        snapshot.price_verified = snapshot.oracle_type == "linear" ||
+                                  snapshot.oracle_type == "synthetic-linear";
     }
     if (row.at(29) != kMissing) {
         snapshot.log_implied_rate = finite_number(row.at(29), "implied rate") / 1e18;
@@ -315,7 +365,8 @@ public:
             }
         }
         const auto response = wire_.request(init);
-        if (response.size() != 41 || response[0] != "EVENT" || response[1] != "start") {
+        if ((response.size() != 41 && response.size() != 48) ||
+            response[0] != "EVENT" || response[1] != "start") {
             throw std::invalid_argument("Нет начального снимка Ethereum");
         }
         start = block(response, 2);
@@ -329,6 +380,12 @@ public:
         if (initial.market_id != selected_market || initial.loan_token != kUsdc) {
             throw std::invalid_argument("Входной снимок не содержит выбранный рынок Morpho PT/USDC");
         }
+        if (initial.oracle_type != "pendle_pt_to_asset_twap" &&
+            initial.oracle_type != "linear" && initial.oracle_type != "synthetic-linear") {
+            throw std::invalid_argument("Неподдерживаемый компонент оракула " +
+                                        initial.oracle_address + " на блоке " +
+                                        std::to_string(start.number));
+        }
         snapshots_.emplace(start.hash, std::move(initial));
     }
 
@@ -337,7 +394,7 @@ public:
         if (row == std::vector<std::string>{"EOF"}) {
             return std::nullopt;
         }
-        if (row.size() != 41 || row[0] != "EVENT") {
+        if ((row.size() != 41 && row.size() != 48) || row[0] != "EVENT") {
             throw std::runtime_error("Источник не вернул событие Ethereum");
         }
         Event event;
@@ -352,8 +409,13 @@ public:
             event.log_index = integer<std::uint64_t>(row[8]);
         }
 
+        if (event.kind == EventKind::reorg) {
+            last_forecast_.reset();
+            forecast_at_.reset();
+        }
         if (row[40] != kMissing) {
             event.observed_log_implied_rate_wad = UInt256(row[40]);
+            trade_blocks_.insert(event.block.hash);
         }
         if (row[13] != kMissing) {
             const auto saved = snapshots_.insert_or_assign(event.block.hash,
@@ -423,6 +485,67 @@ public:
         }
     }
 
+    std::optional<MarketForecast> forecast(const Snapshot& snapshot, const Event& event,
+                                            const Position& position, const RunSettings& settings) {
+        if (snapshot.oracle_type != "pendle_pt_to_asset_twap" || !snapshot.price_verified ||
+            !snapshot.expiry || !snapshot.twap_duration || event.block.timestamp >= *snapshot.expiry) {
+            return std::nullopt;
+        }
+        const auto value = collateral_value(position.collateral, snapshot.oracle);
+        if (value == 0) {
+            return std::nullopt;
+        }
+        if (!last_forecast_ || twap_forecast_due(event.block.timestamp, forecast_at_,
+                                                trade_blocks_.contains(event.block.hash))) {
+            last_forecast_.reset();
+            forecast_at_.reset();
+            const auto rows = wire_.request({"HISTORY", event.block.hash,
+                                             std::to_string(kCalibrationSeconds)});
+            if (rows.size() < 2 || rows[0] != "HISTORY" || rows[1] == kMissing) {
+                return std::nullopt;
+            }
+            const auto since = event.block.timestamp - kCalibrationSeconds;
+            std::vector<RateTrade> trades;
+            trades.reserve(rows.size() - 1);
+            for (auto cursor = std::next(rows.begin()); cursor != rows.end(); ++cursor) {
+                const auto fields = split(*cursor, ':');
+                if (fields.size() != 3 || fields[2].size() != 66 ||
+                    !std::string_view(fields[2]).starts_with("0x")) {
+                    throw std::invalid_argument("Неверная запись истории implied rate");
+                }
+                const auto timestamp = integer<std::int64_t>(fields[0]);
+                if (timestamp < since || timestamp > event.block.timestamp ||
+                    (!trades.empty() && timestamp < trades.back().timestamp)) {
+                    throw std::invalid_argument("Нарушен порядок истории implied rate");
+                }
+                trades.push_back({timestamp, finite_number(fields[1], "implied rate") / 1e18});
+            }
+            if (trades.front().timestamp != since) {
+                return std::nullopt;
+            }
+
+            std::uint64_t event_key = 14695981039346656037ULL;
+            for (const unsigned char character : event.block.hash) {
+                event_key = (event_key ^ character) * 1099511628211ULL;
+            }
+            const TwapRiskInput input{trades, event.block.timestamp, *snapshot.expiry,
+                                     *snapshot.twap_duration,
+                                     finite_number(snapshot.lltv.str(), "LLTV") / 1e18};
+            TwapRiskConfig config;
+            config.epsilon = settings.epsilon;
+            try {
+                const auto model = calibrate_twap_jumps(trades, since, event.block.timestamp);
+                last_forecast_ = estimate_twap_risk(input, model, config, event_key);
+                forecast_at_ = event.block.timestamp;
+            } catch (const std::invalid_argument&) {
+                return std::nullopt;
+            }
+        }
+        const double ltv = finite_number(position.debt.str(), "долг") /
+                           finite_number(value.str(), "стоимость залога");
+        return MarketForecast{last_forecast_->upper_ltv, last_forecast_->liquidation_probability(ltv)};
+    }
+
     BlockRef start;
     std::string version;
     std::string digest;
@@ -433,6 +556,9 @@ private:
     std::uint64_t sequence_{};
 
     std::map<std::string, Snapshot> snapshots_;
+    std::set<std::string> trade_blocks_;
+    std::optional<std::int64_t> forecast_at_;
+    std::optional<TwapRiskResult> last_forecast_;
 };
 
 bool same_path(const std::filesystem::path& lhs, const std::filesystem::path& rhs) {
@@ -484,15 +610,24 @@ int run_market(const RunSettings& settings, bool replay) {
         execution = std::make_unique<SimulatedExecution>();
     }
 
+    std::optional<MarketForecast> observed_forecast;
     EventEngine engine(source, *execution, [&](const Position& current, const Event& event,
                                               const std::optional<ExitQuote>& exit) {
         const auto* observation = source.observation(event.block);
-        if (!observation || !observation->risk || !observation->expiry ||
-            (observation->oracle_type != "linear" && observation->oracle_type != "synthetic-linear")) {
+        if (!observation || !observation->expiry || !observation->price_verified) {
+            return std::optional<RiskAssessment>{};
+        }
+        if (observation->oracle_type == "pendle_pt_to_asset_twap") {
+            observed_forecast = source.forecast(*observation, event, current, settings);
+            if (!observed_forecast) {
+                return std::optional<RiskAssessment>{};
+            }
+        }
+        if (!observation->risk) {
             return std::optional<RiskAssessment>{};
         }
         return market_risk(source, *observation->risk, *observation->expiry, settings, current,
-                           event, exit);
+                           event, exit, observed_forecast);
     }, position, source.start);
 
     while (!stop_requested()) {
@@ -507,6 +642,7 @@ int run_market(const RunSettings& settings, bool replay) {
         }
         source.update_virtual_position(*event, engine.position());
         EventResult result;
+        observed_forecast.reset();
         try {
             result = engine.process(*event);
         } catch (const Stopped&) {
@@ -516,6 +652,33 @@ int run_market(const RunSettings& settings, bool replay) {
         if (event->kind == EventKind::end_block || event->kind == EventKind::recovered) {
             if (const auto* observation = source.observation(event->block)) {
                 oracle_value = collateral_value(result.position.collateral, observation->oracle);
+                const double debt = finite_number(result.position.debt.str(), "долг");
+                const double value = finite_number(oracle_value->str(), "стоимость залога");
+                const double lltv = finite_number(observation->lltv.str(), "LLTV") / 1e18;
+                const double infinity = std::numeric_limits<double>::infinity();
+                ObservedRisk metrics;
+                metrics.ltv = debt == 0 ? 0 : value == 0 ? infinity : debt / value;
+                metrics.health_factor = debt == 0 ? infinity : value * lltv / debt;
+                if (observed_forecast) {
+                    metrics.upper_ltv = observed_forecast->upper_ltv;
+                    metrics.liquidation_probability = observed_forecast->liquidation_probability;
+                    metrics.warning = "Окно калибровки 14 суток. Частота редких ликвидаций "
+                                      "на доступной истории не подтверждает оценку хвоста";
+                }
+                result.observed_risk = std::move(metrics);
+                if (result.position.open && result.status == EventStatus::paused &&
+                    observation->oracle_type == "pendle_pt_to_asset_twap") {
+                    if (!result.reason.empty()) {
+                        result.reason += ". ";
+                    }
+                    if (!observation->price_verified) {
+                        result.reason += "Формула price() Morpho не подтверждена на этом блоке";
+                    } else if (!observed_forecast) {
+                        result.reason += "Нет подтверждённой истории для прогноза TWAP";
+                    } else if (!observation->risk) {
+                        result.reason += "Нет подтверждённых расходов и условий погашения";
+                    }
+                }
             }
         }
         journal.append(result, oracle_value);

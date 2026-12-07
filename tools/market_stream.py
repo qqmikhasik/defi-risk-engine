@@ -31,6 +31,11 @@ class ReadOnlyRpc(Rpc):
             raise ValueError("Метод RPC отсутствует в интерфейсе чтения Ethereum")
         return super().read(method, params)
 
+    def batch(self, calls):
+        if any(method not in READ_METHODS for method, _ in calls):
+            raise ValueError("Пакет содержит метод вне интерфейса чтения Ethereum")
+        return super().batch(calls)
+
 
 @dataclass(frozen=True)
 class Header:
@@ -101,6 +106,12 @@ class BlockStream:
             raise DivergentBranch("Получен заголовок другой высоты")
         return header
 
+    @staticmethod
+    def _log_implied_rate(node, market, header):
+        pinned = {"blockHash": header.hash, "requireCanonical": True}
+        data = node.read("eth_call", [{"to": market, "data": READ_PENDLE_STATE}, pinned])
+        return str(int(hex_input(data, 9 * 32)[-64:], 16))
+
     def _observe(self, node, header):
         result = self.read_snapshot(node, self.market, self.account, header.number)
         if result["block_hash"] != header.hash:
@@ -108,14 +119,80 @@ class BlockStream:
         result.setdefault("market_id", self.market)
         if self.read_snapshot is snapshot and result.get("pendle_market"):
             try:
-                pinned = {"blockHash": header.hash, "requireCanonical": True}
-                data = node.read("eth_call", [{"to": result["pendle_market"],
-                                               "data": READ_PENDLE_STATE}, pinned])
-                result["log_implied_rate_wad"] = str(int(hex_input(data, 9 * 32)[-64:], 16))
+                result["log_implied_rate_wad"] = self._log_implied_rate(
+                    node, result["pendle_market"], header)
             except RPC_ERRORS:
-                # Не подменяем отсутствующий MarketState ценой или последним значением.
+                # Не подменяем отсутствующий MarketState ценой или старой ставкой.
+                pass
+            try:
+                from protocol_oracle_history import observations
+                twap = observations(node, {"number": hex(header.number), "hash": header.hash,
+                                           "timestamp": hex(header.timestamp)})
+                if (twap["block_hash"] == header.hash and twap["price"] == result["oracle_price"] and
+                        twap["twap_seconds"] == result["twap_seconds"] and
+                        twap["expiry"] == result["expiry"]):
+                    result.update(twap_cumulative_before=twap["cumulative_before"],
+                                  twap_cumulative_now=twap["cumulative_now"],
+                                  twap_sy_index=twap["sy_index"],
+                                  twap_py_index=twap["py_index_stored"],
+                                  twap_index_cached=int(twap["cache_index"] and
+                                                        twap["py_last_block"] == header.number),
+                                  twap_scale=twap["scale"])
+            except (ImportError, *RPC_ERRORS):
+                # Фактические балансы и price() остаются доступны независимо от формулы.
                 pass
         return result
+
+    def implied_rates(self, block_hash, seconds):
+        """Базовая ставка до окна, затем события Pendle в каноническом порядке."""
+        tip = next((header for header in self.accepted.values() if header.hash == block_hash), None)
+        market = self.observations.get(block_hash, {}).get("pendle_market")
+        if tip is None or not market or seconds <= 0:
+            raise ValueError("Нет входов для истории implied rate")
+        node = self.nodes[self.source]
+        cutoff = tip.timestamp - seconds
+        lo, hi = 0, tip.number
+        while lo + 1 < hi:
+            mid = lo + (hi - lo) // 2
+            if self._header(node, hex(mid)).timestamp <= cutoff:
+                lo = mid
+            else:
+                hi = mid
+        baseline = self._header(node, hex(lo))
+        if baseline.timestamp > cutoff:
+            raise ValueError("Нет начальной ставки до окна калибровки")
+        prior_rate = self._log_implied_rate(node, market, baseline)
+        rows = [(cutoff, prior_rate, baseline.hash)]
+        for start in range(baseline.number + 1, tip.number + 1, 5000):
+            end = min(start + 4999, tip.number)
+            headers = {}
+            logs = node.read("eth_getLogs", [{"address": market, "topics": [UPDATE_IMPLIED_RATE],
+                                             "fromBlock": hex(start), "toBlock": hex(end)}])
+            by_index = {}
+            for log in logs:
+                number = int(log["blockNumber"], 16)
+                index = int(log["logIndex"], 16)
+                if (number < start or number > end or log.get("removed", False) or
+                        log["address"].lower() != market or len(log["topics"]) != 2 or
+                        log["topics"][0].lower() != UPDATE_IMPLIED_RATE):
+                    raise DivergentBranch("Лог ставки расходится с запросом")
+                if number not in headers:
+                    headers[number] = self._header(node, hex(number))
+                current = headers[number]
+                if (current.hash != log["blockHash"].lower() or
+                        current.timestamp != int(hex_input(log["topics"][1], 32), 16)):
+                    raise DivergentBranch("Событие ставки не принадлежит каноническому блоку")
+                rate = str(int(hex_input(log["data"], 32), 16))
+                key = (number, index)
+                row = (current.timestamp, rate, current.hash)
+                if key in by_index and by_index[key] != row:
+                    raise DivergentBranch("У одного индекса лога ставки два разных значения")
+                by_index.setdefault(key, row)
+            rows.extend(by_index[key] for key in sorted(by_index))
+        if (self._header(node, hex(tip.number)) != tip or
+                self._header(node, hex(baseline.number)) != baseline):
+            raise DivergentBranch("Ветвь изменилась во время чтения истории ставок")
+        return rows
 
     def _logs(self, node, header, observation):
         addresses = [MORPHO, observation["oracle"]]
@@ -355,6 +432,10 @@ OBSERVATION_FIELDS = (
 )
 
 
+TWAP_FIELDS = ("oracle", "twap_cumulative_before", "twap_cumulative_now", "twap_sy_index",
+               "twap_py_index", "twap_index_cached", "twap_scale")
+
+
 def wire_event(event):
     log = event.log or {}
     implied_rate = None
@@ -365,7 +446,8 @@ def wire_event(event):
             field(event.index), field(event.parent_timestamp), field(log.get("address")),
             ",".join(log.get("topics", [])) or MISSING, field(log.get("data")),
             *(field((event.observation or {}).get(key)) for key in OBSERVATION_FIELDS),
-            field(implied_rate)]
+            field(implied_rate),
+            *(field((event.observation or {}).get(key)) for key in TWAP_FIELDS)]
 
 
 def records_from_stdin():
@@ -404,6 +486,12 @@ def serve_live(options):
                 response = ["QUOTE", *stream.quote_leg(*request[1:])]
             elif len(request) == 4 and request[0] == "PRIOR":
                 response = ["PRIOR", *stream.previous_quote(*request[1:])]
+            elif len(request) == 3 and request[0] == "HISTORY":
+                try:
+                    rows = stream.implied_rates(request[1], int(request[2]))
+                    response = ["HISTORY", *(f"{stamp}:{rate}:{hash_}" for stamp, rate, hash_ in rows)]
+                except RPC_ERRORS:
+                    response = ["HISTORY", MISSING]
             else:
                 raise ValueError("Неизвестный запрос к источнику")
             recording.stage(request, response)

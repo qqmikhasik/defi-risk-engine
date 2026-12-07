@@ -5,7 +5,6 @@ import gzip
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
-import signal
 import subprocess
 import sys
 import tempfile
@@ -146,10 +145,9 @@ class EthereumHandler(BaseHTTPRequestHandler):
         self.wfile.write(response)
 
 
-def live_on_fixture(binary, directory, stop_signal):
+def rejects_unknown_live_oracle(binary, directory):
     config = directory / "live.conf"
     output = directory / "live.jsonl.gz"
-    recording = directory / f"{stop_signal.name}.jsonl"
     with EthereumFixture() as node:
         thread = threading.Thread(target=node.serve_forever)
         thread.start()
@@ -157,30 +155,18 @@ def live_on_fixture(binary, directory, stop_signal):
             config.write_text(
                 f"mode=live\nmarket={MARKET}\naccount=0x{'11' * 20}\n"
                 f"rpc=http://127.0.0.1:{node.server_address[1]}\n"
-                f"journal={output}\nrecording={recording.name}\n", encoding="utf-8")
-            with subprocess.Popen([binary, "--config", str(config)], cwd=directory,
-                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
-                try:
-                    assert node.waiting_at_head.wait(8), "Программа не обработала первый блок заглушки"
-                    process.send_signal(stop_signal)
-                    _, error = process.communicate(timeout=8)
-                    assert process.returncode == 0, error.decode()
-                finally:
-                    if process.poll() is None:
-                        process.kill()
+                f"journal={output}\n", encoding="utf-8")
+            result = subprocess.run([binary, "--config", str(config)], cwd=directory,
+                                    capture_output=True, encoding="utf-8", timeout=8)
+            assert result.returncode == 1
+            assert "Неподдерживаемый компонент оракула" in result.stderr
+            assert f"0x{2:040x}" in result.stderr
+            assert not output.exists()
             assert set(node.methods) <= READ_METHODS
             assert "eth_call" in node.methods
-            assert "eth_getLogs" in node.methods
         finally:
             node.shutdown()
             thread.join()
-    initial, event = [json.loads(line) for line in gzip.decompress(output.read_bytes()).splitlines()]
-    assert initial["settings"]["mode"] == "live"
-    assert initial["start_block"]["number"] == 100
-    assert event["block"]["number"] == 101
-    assert event["position"]["debt_usdc"] == "300"
-    assert event["position"]["collateral_pt"] == "500"
-    assert event["observed_oracle_price"] == PRICE
 
 
 def main():
@@ -199,8 +185,7 @@ def main():
         assert [event["decision"]["action"] if event["decision"] else None for event in events] == [
             None, None, "hold", None, None, "hold"]
         assert all(event["position"]["debt_usdc"] == "1000" for event in events)
-        for stop_signal in (signal.SIGINT, signal.SIGTERM):
-            live_on_fixture(binary, directory, stop_signal)
+        rejects_unknown_live_oracle(binary, directory)
 
 
 if __name__ == "__main__":

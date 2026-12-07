@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-from market_stream import BlockStream, Recorder, Replay
+from market_stream import BlockStream, Recorder, Replay, UPDATE_IMPLIED_RATE, wire_event
 from protocol_snapshot import MORPHO, ZERO
 
 
@@ -129,6 +129,56 @@ class MarketStreamTest(unittest.TestCase):
         self.assertEqual(stream.next().issue, "disconnected")
         self.assertEqual(stream.next().header.number, 101)
         self.assertEqual(stream.next().kind, "recovered")
+
+    def test_history_pins_baseline_and_keeps_canonical_hashes(self):
+        class RateNode(FakeNode):
+            def read(self, method, params):
+                if method == "eth_call":
+                    self.market_state_pin = params[1]
+                    return "0x" + "0" * (8 * 64) + f"{55:064x}"
+                if method == "eth_getLogs":
+                    assert params[0]["address"] == PENDLE
+                    assert params[0]["topics"] == [UPDATE_IMPLIED_RATE]
+                    return list(self.trades)
+                return super().read(method, params)
+
+        blocks = [header(number, 0, 0) for number in range(1, 5)]
+        node = RateNode(blocks)
+        node.trades = []
+        for number, index, rate in ((4, 8, 58), (3, 7, 57)):
+            b = node.blocks[number]
+            row = log(b, index)
+            row["topics"] = [UPDATE_IMPLIED_RATE, f"0x{int(b['timestamp'], 16):064x}"]
+            row["data"] = f"0x{rate:064x}"
+            node.trades.append(row)
+        stream = BlockStream([node], MARKET, ZERO, read_snapshot=snapshot)
+
+        self.assertEqual(stream.implied_rates(blocks[-1]["hash"], 24), [
+            (1024, "55", blocks[1]["hash"]), (1036, "57", blocks[2]["hash"]),
+            (1048, "58", blocks[3]["hash"])])
+        self.assertEqual(node.market_state_pin, {"blockHash": blocks[1]["hash"],
+                                                 "requireCanonical": True})
+        node.trades[1]["blockHash"] = blocks[0]["hash"]
+        with self.assertRaisesRegex(ValueError, "каноническому блоку"):
+            stream.implied_rates(blocks[-1]["hash"], 24)
+
+    def test_wire_retains_raw_twap_observations_from_public_fixture(self):
+        path = Path(__file__).resolve().parents[1] / "data/protocol_morpho/oracle-v1.jsonl"
+        exact = json.loads(path.read_text(encoding="utf-8").splitlines()[0])
+        first = header(exact["block_number"], 0, 0)
+        stream = BlockStream([FakeNode([first])], MARKET, ZERO, read_snapshot=snapshot)
+        stream.initial.observation.update(
+            twap_cumulative_before=exact["cumulative_before"],
+            twap_cumulative_now=exact["cumulative_now"],
+            twap_sy_index=exact["sy_index"],
+            twap_py_index=exact["py_index_stored"],
+            twap_index_cached=0,
+            twap_scale=exact["scale"],
+        )
+        values = wire_event(stream.initial)
+        self.assertEqual(values[42:46], [exact[k] for k in (
+            "cumulative_before", "cumulative_now", "sy_index", "py_index_stored")])
+        self.assertEqual(values[47], exact["scale"])
 
     def test_recording_accepts_only_committed_records_and_verifies_digest(self):
         with tempfile.TemporaryDirectory() as directory:
