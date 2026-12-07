@@ -149,6 +149,7 @@ struct ExitQuote {
     UInt256 base_amount;                   ///< Базовый токен после продажи или выкупа PT.
     UInt256 usdc_amount;                   ///< USDC после второго обмена.
     std::vector<QuoteFallback> fallbacks;  ///< Применённые допущения о скидке.
+    std::optional<UInt256> pt_amount{};  ///< Выход в PT для покупки, usdc_amount содержит вход в USDC.
 };
 
 /// @brief Данные для проверки условий решения.

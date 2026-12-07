@@ -148,7 +148,10 @@ QuotePath quote_path(EventSource& source, const BlockRef& block, const UInt256& 
         return {std::nullopt, second_leg};
     }
     result.base_amount = *base;
-    result.usdc_amount = *output;
+    if (second_leg == ExchangeLeg::base_to_pt) {
+        result.usdc_amount = amount;
+        result.pt_amount = *output;
+    } else result.usdc_amount = *output;
     return {std::move(result), std::nullopt};
 }
 
@@ -221,13 +224,13 @@ Operation increase_leverage(EventSource& source, const Event& event, const Posit
     const UInt256 trade_size = std::min(order.debt_amount, available - fees);
     auto path = quote_path(source, event.block, trade_size, ExchangeLeg::usdc_to_base,
                            ExchangeLeg::base_to_pt, true);
-    if (!path.quote || path.quote->usdc_amount == 0) {
+    if (!path.quote || !path.quote->pt_amount || *path.quote->pt_amount == 0) {
         const std::string reason = path.unavailable
             ? "Нет пригодной котировки: " + std::string(exchange_name(*path.unavailable))
             : "Котировка покупки PT даёт нулевой выход";
         return cancelled(order, position, reason);
     }
-    Position after{position.collateral + path.quote->usdc_amount,
+    Position after{position.collateral + *path.quote->pt_amount,
                    position.debt + order.debt_amount, available - fees - trade_size, true};
     return {OperationKind::executed, order, position, std::move(after), event.costs,
             std::move(path.quote), "Заём увеличен, купленные PT внесены в залог"};

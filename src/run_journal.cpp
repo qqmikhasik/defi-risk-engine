@@ -260,6 +260,8 @@ std::string encode_quote(const std::optional<ExitQuote>& quote) {
     JsonObject json;
     json.add("base_amount", amount(quote->base_amount));
     json.add("usdc_amount", amount(quote->usdc_amount));
+    json.add("pt_amount", optional_amount(quote->pt_amount));
+    json.add("direction", json_string(quote->pt_amount ? "buy_pt" : "sell_pt"));
     json.add("fallbacks", json_array(quote->fallbacks, encode_fallback));
     return std::move(json).finish();
 }
@@ -606,7 +608,10 @@ ConsoleOutput::ConsoleOutput(std::ostream& output, const RunSettings& settings)
       interval_seconds_(static_cast<std::int64_t>(settings.interval_minutes) * 60) {}
 
 void ConsoleOutput::legend() const {
-    output_ << "Время указано в секундах Unix, суммы в минимальных единицах токенов.\n"
+    output_ << "HF показывает отношение предельного долга к текущему. При HF ниже 1 возможна ликвидация.\n"
+            << "Резервный LTV использует цену запасного оракула. До переключения указывается время в секундах.\n"
+            << "depeg обозначает сценарное снижение цены базового актива, L_U задаёт верхнюю границу LTV.\n"
+            << "Время указано в секундах Unix, суммы в минимальных единицах токенов.\n"
             << "Блок — высота Ethereum, залог PT — количество выданных в обеспечение PT.\n"
             << "Долг USDC — сумма к погашению, свободные USDC — остаток вне залога.\n"
             << "LTV — отношение долга к оценке залога по оракулу. Границы и действующая "

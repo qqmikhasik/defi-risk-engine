@@ -374,5 +374,37 @@ TEST(EventEngine, RepaysOriginalAmountAndMarksRemainingMorphoShares) {
     EXPECT_EQ(*result.position.borrow_shares, UInt256{166'666'667});
 }
 
+TEST(EventEngine, IncludesBoundariesAndPrioritizesProtectionThenExit) {
+    TestSource source;
+    source.get_quote=[](const QuoteRequest& q) { return QuoteResponse{q.amount_in,{},false}; };
+    SimulatedExecution executor;
+    auto decision=[&](double ltv, UInt256 at_maturity) {
+        EventEngine engine(source,executor,[&](const Position&,const Event&,const std::optional<ExitQuote>&) {
+            return RiskAssessment{ltv,.75,.85,.80,0,at_maturity,10,10,10};
+        },{1000,400,0,true});
+        return engine.process(end_block(1,100,"a")).decision.value();
+    };
+    EXPECT_EQ(decision(.80,600).action,Action::hold);
+    EXPECT_EQ(decision(.85,600).action,Action::hold);
+    EXPECT_EQ(decision(.86,600).action,Action::reduce_leverage);
+    EXPECT_EQ(decision(.75,600).action,Action::hold);
+    EXPECT_EQ(decision(.74,600).action,Action::increase_leverage);
+    EXPECT_EQ(decision(.86,590).action,Action::reduce_leverage);
+    EXPECT_EQ(decision(.74,590).action,Action::close);
+    EXPECT_EQ(decision(.74,600).effective_target,.80);
+}
+TEST(EventEngine, PurchaseUsesPtOutputAndUsdcInputInJournalRecord) {
+    TestSource source;
+    SimulatedExecution execution;
+    Position initial{10,10,0,true};
+    auto e=end_block(2,101,"b","a");
+    Order order{1,end_block(1,100,"a").block,Action::increase_leverage,20,0};
+    auto operation=execution.execute(source,e,initial,order);
+    ASSERT_TRUE(operation.quote && operation.quote->pt_amount);
+    EXPECT_EQ(operation.quote->usdc_amount,20);
+    EXPECT_EQ(*operation.quote->pt_amount,80);
+    EXPECT_EQ(operation.after.collateral,90);
+}
+
 }  // namespace
 }  // namespace defi_risk
