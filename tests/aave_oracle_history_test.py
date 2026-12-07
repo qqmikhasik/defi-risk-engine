@@ -35,13 +35,17 @@ class AaveOracleTest(unittest.TestCase):
 
     def test_working_source_rejects_wrong_price_and_adapter(self):
         archive = json.loads(verified_file("oracle-source-22900000.json",
-            "9f124f63e306eb70d2407ccfbc7704acf1c8a73a8d5eb263da498e96efe7f7c4"))
+            "7ead07070889b009c64f2c1074b11e2eab05f68255ab777ffbbd20e701c2a1e8"))
         header = archive["header"]
         pin = dict(blockHash=header["hash"], requireCanonical=True)
         answers = {}
         for method, params, result in archive["responses"]:
             if method == "eth_getLogs":
-                self.assertEqual(params[0]["blockHash"], header["hash"])
+                if "blockHash" in params[0]:
+                    self.assertEqual(params[0]["blockHash"], header["hash"])
+                else:
+                    self.assertEqual(params[0]["fromBlock"], params[0]["toBlock"])
+                    self.assertLessEqual(int(params[0]["fromBlock"], 16), int(header["number"], 16))
             else:
                 self.assertEqual(params[-1], pin)
             answers[method, json.dumps(params, sort_keys=True)] = result
@@ -59,6 +63,16 @@ class AaveOracleTest(unittest.TestCase):
         self.assertEqual(row["pt_price"], linear_price(row["stable_price"], row["discount_rate_wad"],
                                                       row["maturity"], row["timestamp"]))
         self.assertEqual((row["collateral"], row["debt"]), (0, 0))
+        self.assertFalse(row["stale_oracle_feed"])
+        # Меняем только updatedAt реального ответа USDT/USD. DeltaC этого ConfigSet равна суткам.
+        key = ("eth_call", json.dumps([dict(to=PROXY, data="0xfeaf968c"), pin], sort_keys=True))
+        original_round = answers[key]
+        for age, expected in ((86_400, False), (86_401, True)):
+            answers[key] = original_round[:194] + f"{row['timestamp']-age:064x}" + original_round[258:]
+            check = run()
+            self.assertEqual(check["stale_oracle_feed"], expected)
+            self.assertEqual(check["pt_price"], row["pt_price"])
+        answers[key] = original_round
         for selector, replacement, reason in (("b3596f07", row["pt_price"] + 1, "по формуле"),
                                                ("92bf2be0", 1, "Неизвестный оракул")):
             data = "0x" + selector + PT[2:].zfill(64)

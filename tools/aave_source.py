@@ -123,6 +123,8 @@ def read_position(rpc, header, pt, user):
         stable = address(call(source, "4ebdc284")[0])  # ASSET_TO_USD_AGGREGATOR
         proxy = address(call(stable, "4ebdc284")[0])  # PriceCapAdapterStable → Chainlink
         aggregator = address(call(proxy, "245a7bfc")[0])
+        from chainlink_age import stale_round
+        optional["stale_oracle_feed"] = stale_round(rpc, block_hash, timestamp, proxy, aggregator=aggregator)
         base_price, = call(stable, "50d25bcd")
         adapter_price, = call(source, "50d25bcd")
         if (base_price >= 2**255 or adapter_price != pt_price or
@@ -268,6 +270,8 @@ def print_row(row, mode, synthetic=False):
     fields.extend(row[k] for k in ("pt_price", "usdc_price", "pt_unit", "debt_unit", "bonus_bps"))
     fields.append(row.get("maturity", 0))
     fields.extend(trading_fields(row, synthetic))
+    if row.get("stale_oracle_feed"):
+        fields.append("STALE_FEED")
     if row.get("logs"):
         fields.extend(("LOGS", len(row["logs"])))
         for log in row["logs"]:

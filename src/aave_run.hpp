@@ -60,6 +60,7 @@ struct AavePoint {
     UInt256 seized;  ///< Залог, полученный ликвидатором.
     std::optional<UInt256> rate_wad;  ///< Ставка линейного дисконта PT в масштабе 10^18.
     std::optional<UInt256> upper_wad;  ///< Верхняя граница LTV после изменения параметров в масштабе 10^18.
+    bool stale_oracle_feed{};  ///< Возраст раунда превышает период обновления фида Chainlink.
     std::uint64_t discount_updates{};  ///< Число изменений дисконта PT в блоке.
     EventKind kind{EventKind::end_block};  ///< Уведомление транспорта или завершённый блок.
     std::vector<AaveLog> logs{};  ///< Полученные логи рынка до обработки снимка конца блока.

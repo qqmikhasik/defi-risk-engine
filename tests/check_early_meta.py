@@ -59,7 +59,7 @@ class ArchiveNode(EthereumFixture):
         self.row = record["snapshot"]
         self.scenario = scenario
         raw = (DATA / "early-meta-source-24200000.json.gz").read_bytes()
-        assert hashlib.sha256(raw).hexdigest() == "fa8a8c435aec3caccabdc561a2669dbd49d4be3c60071f9ba99e6767af611eff"
+        assert hashlib.sha256(raw).hexdigest() == "7566ab2b5ea538ae894e69760dd300e210aa08f239a3e23f4f8340fb4676b974"
         self.answers = {(m, json.dumps(p, sort_keys=True)): v for m, p, v in json.loads(gzip.decompress(raw))}
         self.missing = []
 

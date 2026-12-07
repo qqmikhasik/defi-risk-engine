@@ -33,8 +33,17 @@ class AccountArchive(Archive):
         return self.calls[key]
 
 
-def check(binary, rpc, target):
+def check(binary, rpc, target, *, stale=False):
     with AccountArchive(rpc) as node, tempfile.TemporaryDirectory() as work:
+        if stale:
+            # Контрольный опыт на реальном архиве: сдвигается только updatedAt, цена прежняя.
+            proxy = "0x3e7d1eab13ad0104d2750b8863b489d65364e32d"
+            pin = dict(blockHash=GAS_BLOCK, requireCanonical=True)
+            key = identifier("eth_call", [dict(to=proxy, data="0xfeaf968c"), pin])
+            raw = node.cache[key]
+            header = node.cache[identifier("eth_getBlockByNumber", [hex(HEIGHT), False])]
+            old_time = int(header["timestamp"], 16) - 86_401
+            node.cache[key] = raw[:194] + f"{old_time:064x}" + raw[258:]
         path = Path(work)
         receipt = node.cache[identifier("eth_getTransactionReceipt", [GAS_TX])]
         supply = next(row for row in receipt["logs"] if int(row["logIndex"], 16) == 335)
@@ -67,6 +76,9 @@ def check(binary, rpc, target):
             thread.join()
         head, *events = map(json.loads, gzip.decompress((path/"live.gz").read_bytes()).splitlines())
         event = events[-1]
+        if stale:
+            assert event["issue"] == "stale_oracle_feed" and "устаревшее значение фида" in event["reason"]
+            assert "устаревшее значение фида" in stdout, stdout
         assert event["kind"] == "end_block" and event["block"]["hash"] == GAS_BLOCK
         assert head["settings"]["mode"] == "live" and not any(e["operations"] for e in events)
         assert event["position"] == head["initial_position"] and event["position"]["open"]
@@ -102,3 +114,4 @@ if __name__ == "__main__":
     check(args.binary.resolve(), args.capture, .8)
     check(args.binary.resolve(), None, .883)
     check(args.binary.resolve(), None, .9)
+    check(args.binary.resolve(), None, .8, stale=True)

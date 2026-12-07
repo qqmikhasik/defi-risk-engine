@@ -96,6 +96,9 @@ def inputs(rpc, out):
                   stress_rate=4 * (2 * WAD // YEAR) / WAD)
     if active == backup:
         values.update(linear_numerator=str(10**10 * b), linear_denominator=str(q))
+    if active == backup or challenge:
+        from chainlink_age import stale_round
+        values["stale_oracle_feed"] = stale_round(rpc, out["block_hash"], stamp, BASE_FEED, base[3])
     end = challenge if active == primary else healing
     if end:
         values.update(switch_at=end, reserve_price=str(bprice if active == primary else pprice))

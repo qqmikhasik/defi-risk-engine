@@ -290,6 +290,10 @@ AavePoint point(const std::string& line) {
         }
     }
     if (in >> extra) {
+        if (extra == "STALE_FEED") {
+            out.stale_oracle_feed = true;
+            if (!(in >> extra)) return out;
+        }
         std::uint64_t count{};
         if (extra != "LOGS" || !(in >> count) || count > 65535)
             throw std::invalid_argument("Неверный список логов Aave");
@@ -405,6 +409,7 @@ int run_aave_points(const RunSettings& s, const std::string& version, const std:
             observation = next();
             continue;
         }
+        if (o.stale_oracle_feed) event.issue = DataIssue::stale_oracle_feed;
         quotes.current = &o;
         for (const auto& log : o.logs) {
             Event entry;

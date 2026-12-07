@@ -556,7 +556,10 @@ def wire_event(event):
     topics = log.get("topics", [])
     if len(topics) == 2 and topics[0].lower() == UPDATE_IMPLIED_RATE:
         implied_rate = int(hex_input(log["data"], 32), 16)
-    return ["EVENT", event.kind, *header_fields(event.header), event.issue, field(event.ancestor or None),
+    issue = event.issue
+    if issue == "none" and event.kind == "end_block" and snapshot.get("stale_oracle_feed"):
+        issue = "stale_oracle_feed"
+    return ["EVENT", event.kind, *header_fields(event.header), issue, field(event.ancestor or None),
             field(event.index), field(event.parent_timestamp), field(log.get("address")),
             ",".join(log.get("topics", [])) or MISSING, field(log.get("data")),
             *(field(snapshot.get(key)) for key in OBSERVATION_FIELDS),

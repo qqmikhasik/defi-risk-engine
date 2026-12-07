@@ -7,7 +7,7 @@ BACKUP_SHA = "ab1e66b26acdc0d2813d086debc8a04b4e4f05dc074c057f7d32dd56f5c2947d"
 TWAP_SHA = "70bddaad7480ad8361725c6c7cb4f85678cc7ca6eb46eda0c3fc32173340981f"
 
 
-def read_inputs(out, call, code_hash):
+def read_inputs(out, call, code_hash, rpc):
     """Получает источники и таймеры в блоке снимка. Проверяет обе цены до выбора активной ветви."""
     root = out["oracle"]
     primary = address(call(root, "bd8f238e")[0])
@@ -42,8 +42,8 @@ def read_inputs(out, call, code_hash):
         return answer, updated
 
     pt_price, updated = round_data(twap)
-    usde_price, _ = round_data(usde)
-    usdc_price, _ = round_data(usdc)
+    usde_price, usde_updated = round_data(usde)
+    usdc_price, usdc_updated = round_data(usdc)
     scale, = call(primary, "ce4b5bbe")
     backup_scale, = call(backup, "ce4b5bbe")
     primary_price = scale * pt_price
@@ -69,5 +69,9 @@ def read_inputs(out, call, code_hash):
                meta_backup_denominator=str(usdc_price), meta_primary=primary, meta_backup=backup, meta_active=active,
                meta_usde_feed=usde, meta_usdc_feed=usdc, meta_threshold_wad=str(threshold),
                meta_challenge_seconds=challenge, meta_healing_seconds=recovery, meta_challenge_expires=switch_at)
+    if active == backup or switch_at:
+        from chainlink_age import stale_round
+        out["stale_oracle_feed"] = any(stale_round(rpc, out["block_hash"], out["timestamp"], feed, age)
+                                       for feed, age in ((usde, usde_updated), (usdc, usdc_updated)))
     if switch_at:
         out["switch_at"] = switch_at

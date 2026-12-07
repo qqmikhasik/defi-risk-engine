@@ -46,7 +46,7 @@ def verify():
     assert a["lt_bps"] == a["emode_lt_bps"] and a["bonus_bps"] == a["emode_bonus_bps"]
 
     feb = load("protocol_aave/oracle-source-24200000.json",
-               "4859fcd8cc0e141c65f0c231aa0b8370594a39aecd2dac3f0c45c740cab1f225")
+               "04b9738045e67847a932221aa996d1e31f6ba92a00609bde3dcae74ac2dd5fa7")
     row = from_archive(feb)
     assert row["adapter"] == "0x4e89f87f24c13819bbddb56f99b38746c91677d8"
     assert row["stable"] == "0x260326c220e469358846b187ee53328303efe19c"

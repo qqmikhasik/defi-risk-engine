@@ -209,7 +209,7 @@ def snapshot(rpc, market_id, account, block, *, canonical_header=None):
             out.update(inputs(rpc, out))
     from protocol_meta_2026 import ROOT_SHA as EARLY_META_SHA, read_inputs
     if market_id != LINEAR_MARKET_ID and digest == EARLY_META_SHA:
-        read_inputs(out, call, code_hash)
+        read_inputs(out, call, code_hash, rpc)
     return out
 
 

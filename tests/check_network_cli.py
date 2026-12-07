@@ -71,7 +71,8 @@ def record_scenario(path, wrong_linear_price=False):
         current = observation(second)
         if wrong_linear_price:
             current["oracle_price"] = str(int(current["oracle_price"]) + 1)
-        write_event(Delivery("end_block", second, issue="stale_oracle_feed", observation=current,
+        current["stale_oracle_feed"] = True
+        write_event(Delivery("end_block", second, observation=current,
                              parent_timestamp=first.timestamp),
                     () if wrong_linear_price else ("pt_to_base", "base_to_usdc", "base_to_usdc"))
         write_event(Delivery("interrupted", second, issue="disconnected"))
