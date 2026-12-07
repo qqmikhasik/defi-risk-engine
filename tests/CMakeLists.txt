@@ -44,6 +44,8 @@ add_test(NAME Network.PaperRecordingRoundTrip COMMAND ${Python3_EXECUTABLE} -B
     ${CMAKE_CURRENT_SOURCE_DIR}/check_paper_cli.py $<TARGET_FILE:defi-risk-engine> ${PROJECT_SOURCE_DIR})
 add_test(NAME Morpho.ArchivedTwapPaperOpening COMMAND ${Python3_EXECUTABLE} -B
     ${CMAKE_CURRENT_SOURCE_DIR}/check_morpho_twap_paper.py $<TARGET_FILE:defi-risk-engine>)
+add_test(NAME Morpho.ArchivedTwapPaperDecision COMMAND ${Python3_EXECUTABLE} -B
+    ${CMAKE_CURRENT_SOURCE_DIR}/check_morpho_twap_decision.py $<TARGET_FILE:defi-risk-engine>)
 add_test(NAME Morpho.ArchivedOjoSwapQuotes COMMAND ${Python3_EXECUTABLE} -B
     ${CMAKE_CURRENT_SOURCE_DIR}/check_ojo_route.py)
 add_test(NAME Aave.ArchivedPaperOpening COMMAND ${Python3_EXECUTABLE} -B
