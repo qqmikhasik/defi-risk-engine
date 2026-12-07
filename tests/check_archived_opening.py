@@ -15,10 +15,10 @@ from archive_opening import BLOCK, CAPITAL, MARKET_ID, TARGET, UNIT, WAD
 from historical_dataset import BORROW_SCHEMA, ORACLE, PERFORMANCE_SCHEMA, SCHEMA, insert_block
 
 
-def archived_quotes(raw):
+def archived_quotes(raw, quotes):
     """Цена малого обмена включает его комиссию. Отклонение полного объёма даёт проскальзывание."""
     base_price = Fraction(raw["usdc_for_one_base"], WAD)
-    for quote in raw["opening_quotes"]:
+    for quote in quotes:
         usdc, base = quote["usdc_in"], quote["base_out"]
         pt, sy_minted, sy_fee, _, _ = quote["pendle"]
         fee = (usdc * raw["balancer_fee_wad"] + WAD - 1) // WAD
@@ -52,7 +52,7 @@ def build(directory, raw):
                     state["borrow_rate_wad"], state["last_update"]))
         db.execute("ALTER TABLE quotes ADD COLUMN pool_fee_usdc TEXT")
         db.execute("ALTER TABLE quotes ADD COLUMN slippage_usdc TEXT")
-        for leg, amount, output, fee, slippage in archived_quotes(raw):
+        for leg, amount, output, fee, slippage in archived_quotes(raw, raw["opening_quotes"]):
             db.execute("INSERT INTO quotes VALUES(?,?,?,?,NULL,0,?,?)",
                        (BLOCK, leg, str(amount), str(output), str(fee), str(slippage)))
     digest = hashlib.sha256(path.read_bytes()).hexdigest()
