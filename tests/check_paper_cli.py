@@ -154,6 +154,7 @@ def run_cli(binary, config, directory, environment=None):
                             capture_output=True, text=True, encoding="utf-8", timeout=30,
                             env=environment, check=False)
     assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)
+    return result
 
 
 def paper_config(dest, node, options=OPTIONS):
@@ -163,10 +164,12 @@ def paper_config(dest, node, options=OPTIONS):
     return config
 
 
-def replay(binary, dest, options=OPTIONS):
+def replay(binary, dest, options=OPTIONS, expected_report=None):
     config = dest / "replay.conf"
     config.write_text("mode=backtest\njournal=replay.jsonl.gz\n" + options, encoding="utf-8")
-    run_cli(binary, config, dest)
+    result = run_cli(binary, config, dest)
+    if expected_report is not None:
+        assert json.loads(result.stdout.splitlines()[-1]) == expected_report
     return read_journal(dest / "replay.jsonl.gz")
 
 
@@ -241,7 +244,9 @@ class RedemptionNode(FixtureNode):
         leg = next(name for name, selector in QUOTE_SELECTORS.items() if selector == payload[:10])
         volume = int(payload[10:], 16)
         self.volumes.append((number, leg, volume))
-        return [str(self.quote(number, leg, volume)), "-", "0"]
+        fee, slippage = {"usdc_to_base": (200000, 100000), "base_to_pt": (100000, 200000),
+                         "base_to_usdc": (300000, 700000)}.get(leg, (0, 0))
+        return [str(self.quote(number, leg, volume)), "-", "0", str(fee), str(slippage)]
 
     def price(self, number):
         return SCALE
@@ -284,16 +289,21 @@ def exercise_redemption(binary, root, dest):
         thread = threading.Thread(target=node.serve_forever)
         thread.start()
         try:
-            run_cli(binary, paper_config(dest, node, options), dest, fixture_environment(root, dest))
+            paper_run = run_cli(binary, paper_config(dest, node, options), dest, fixture_environment(root, dest))
         finally:
             node.shutdown()
             thread.join()
         assert not node.errors, node.errors
         assert [(leg, volume) for number, leg, volume in node.volumes if number == 101] == [
             ("redeem_pt", 100_000_000), ("base_to_usdc", 80_000_000)]
+    report = json.loads(paper_run.stdout.splitlines()[-1])
+    assert report["costs"] == {"protocol_fee_usdc": "600000", "slippage_usdc": "1000000", "gas_usdc": "1000000"}
+    assert report["final_equity_usdc"] == "38000000"
     header, *events = read_journal(dest / "paper.jsonl.gz")
-    replay_header, *replayed = replay(binary, dest, options)
+    replay_header, *replayed = replay(binary, dest, options, report)
     assert replayed == events and replay_header["initial_position"] == header["initial_position"]
+    assert header["opening_costs"] == replay_header["opening_costs"] == {
+        "protocol_fee_usdc": "300000", "slippage_usdc": "300000", "gas_usdc": "0"}
     first = events[0]
     assert first["block"]["number"] == 101 and len(first["operations"]) == 1
     redemption, = first["operations"]
@@ -303,7 +313,8 @@ def exercise_redemption(binary, root, dest):
     assert redemption["quote"]["base_amount"] == "80000000"
     assert redemption["quote"]["usdc_amount"] == "99000000"
     assert redemption["costs"]["gas_usdc"] == "1000000"
-    assert redemption["costs"]["protocol_fee_usdc"] == "0"
+    assert redemption["costs"]["protocol_fee_usdc"] == "300000"
+    assert redemption["costs"]["slippage_usdc"] == "700000"
     assert first["position"]["cash_usdc"] == "38000000" and not first["position"]["open"]
 
 

@@ -71,7 +71,8 @@ private:
 UInt256 collateral_value(UInt256 collateral, UInt256 oracle);
 
 /// Открытие виртуальной позиции на блоке начала с учётом условий обмена и газа.
-Position open_position(EventSource&, const BlockRef&, const MarketObservation&, const RunSettings&);
+Position open_position(EventSource&, const BlockRef&, const MarketObservation&, const RunSettings&,
+                       Costs* opening_costs = nullptr);
 
 /// Общая оценка риска в трёх режимах по известным на событии входам.
 std::optional<RiskAssessment> market_risk(EventSource&, const MarketObservation&, std::int64_t maturity,

@@ -263,22 +263,30 @@ std::optional<HistoricalQuote> MarketHistory::previous_quote(const QuoteRequest&
     return {};
 }
 
-Position open_position(EventSource& source, const BlockRef& ref, const MarketObservation& o, const RunSettings& s) {
+Position open_position(EventSource& source, const BlockRef& ref, const MarketObservation& o,
+                       const RunSettings& s, Costs* opening_costs) {
     const auto fixed = o.costs.protocol_fee + o.costs.gas;
     if (fixed >= s.capital) throw std::invalid_argument("capital: недостаточно для оплаты открытия");
     const auto invest = s.capital - fixed;
+    Costs quoted_costs;
     auto buy = [&](const UInt256& debt) {
-        auto base = source.quote({ref,ExchangeLeg::usdc_to_base,invest+debt}).amount_out;
-        auto pt = base ? source.quote({ref,ExchangeLeg::base_to_pt,*base}).amount_out : std::nullopt;
-        if (!pt || *pt == 0) throw std::invalid_argument("Открытие: отсутствует котировка на полный объём");
-        return *pt;
+        const auto base = source.quote({ref,ExchangeLeg::usdc_to_base,invest+debt});
+        if (!base.amount_out) throw std::invalid_argument("Открытие: отсутствует котировка на полный объём");
+        const auto pt = source.quote({ref,ExchangeLeg::base_to_pt,*base.amount_out});
+        if (!pt.amount_out || *pt.amount_out == 0)
+            throw std::invalid_argument("Открытие: отсутствует котировка на полный объём");
+        quoted_costs = base.included_costs + pt.included_costs;
+        return *pt.amount_out;
     };
     UInt256 debt = quantize(real(invest) * s.target / (1-s.target));
     UInt256 pt = buy(debt);
     for (int i = 0; i < 32; ++i) {
         const auto value = collateral_value(pt,o.oracle);
         if (value == 0) throw std::invalid_argument("Открытие: нулевая стоимость залога");
-        if (std::abs(real(debt)/real(value)-s.target) <= .001) return {pt,debt,0,true};
+        if (std::abs(real(debt)/real(value)-s.target) <= .001) {
+            if (opening_costs) *opening_costs = o.costs + quoted_costs;
+            return {pt,debt,0,true};
+        }
         debt = quantize(real(value)*s.target);
         pt = buy(debt);
     }
