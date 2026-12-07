@@ -42,6 +42,8 @@ add_test(NAME Network.PaperRecordingRoundTrip COMMAND ${Python3_EXECUTABLE} -B
     ${CMAKE_CURRENT_SOURCE_DIR}/check_paper_cli.py $<TARGET_FILE:defi-risk-engine> ${PROJECT_SOURCE_DIR})
 add_test(NAME Aave.ArchivedPaperOpening COMMAND ${Python3_EXECUTABLE} -B
     ${CMAKE_CURRENT_SOURCE_DIR}/check_aave_paper_archive.py $<TARGET_FILE:defi-risk-engine>)
+add_test(NAME Aave.ArchivedLiveRecommendation COMMAND ${Python3_EXECUTABLE} -B
+    ${CMAKE_CURRENT_SOURCE_DIR}/check_aave_live_archive.py $<TARGET_FILE:defi-risk-engine>)
 add_test(NAME Aave.ResumesAfterSigkill COMMAND ${Python3_EXECUTABLE} -B
     ${CMAKE_CURRENT_SOURCE_DIR}/check_aave_resume.py $<TARGET_FILE:defi-risk-engine>)
 add_test(NAME Network.ResumesAfterSigkill COMMAND ${Python3_EXECUTABLE} -B

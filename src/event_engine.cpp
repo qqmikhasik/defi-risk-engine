@@ -562,11 +562,15 @@ void EventEngine::decide(const Event& event, State& state, EventResult& result) 
     result.decision = choose_action(state.position, *risk, event, result.exit_quote);
     if ((result.decision->action == Action::reduce_leverage ||
          result.decision->action == Action::increase_leverage) && result.decision->debt_amount == 0) {
+        const auto limit = result.decision->action == Action::increase_leverage ? risk->increase_limit_bps : std::nullopt;
+        const auto reason = limit ? "Рост долга недоступен: действующая цель выше разрешённого LTV (" +
+                                    std::to_string(*limit) + " базисных пунктов)" :
+                                    "Ребалансировка отложена: объём, достижимый по котировкам, не определён";
         result.observed_risk = ObservedRisk{risk->ltv,risk->health_factor.value_or(0),risk->upper,
             risk->probability_available ? std::optional<double>{risk->liquidation_probability} : std::nullopt,
-            "Нет подтверждённого ненулевого объёма для ребалансировки"};
+            reason};
         result.status=EventStatus::paused;
-        add_reason(result,"Ребалансировка отложена: объём, достижимый по котировкам, не определён");
+        add_reason(result, reason);
         result.decision.reset();
         return;
     }
