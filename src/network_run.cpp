@@ -686,7 +686,7 @@ int run_market(const RunSettings& settings, bool replay) {
     context.opening_costs = opening_costs;
     context.initial_position = position;
     context.initial_oracle_value_of_collateral = collateral_value(position.collateral, initial.oracle);
-    RunJournal journal(settings, context);
+    RunJournal journal(settings, context, replay);
     ConsoleOutput console(std::cout, settings);
     console.legend();
     if (initial.hybrid) {
@@ -779,8 +779,9 @@ int run_market(const RunSettings& settings, bool replay) {
                 }
             }
         }
+        const bool restored = journal.restoring();
         journal.append(result, oracle_value);
-        console.append(result);
+        if (!restored) console.append(result);
         source.accept();
         std::cout << std::flush;
         if (!replay && settings.mode == "paper-trading" && !result.position.open) {
@@ -789,8 +790,9 @@ int run_market(const RunSettings& settings, bool replay) {
     }
     if (replay && natural_end) {
         if (const auto last=engine.finish()) {
+            const bool restored = journal.restoring();
             journal.append(*last);
-            console.append(*last);
+            if (!restored) console.append(*last);
         }
     }
     if (!stop_requested()) source.finish();

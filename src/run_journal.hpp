@@ -49,7 +49,9 @@ struct RunReport {
 class RunJournal {
 public:
     /// @brief Создаёт файл и записывает версию, настройки и происхождение данных.
-    RunJournal(const RunSettings& settings, const JournalContext& context);
+    RunJournal(const RunSettings& settings, const JournalContext& context, bool resumable = false);
+    /// Показывает, воспроизводится ли уже подтверждённый префикс после аварии.
+    bool restoring() const;
     /// @brief Освобождает файл. Для проверки результата записи вызывается finish().
     ~RunJournal();
     /// @brief Пишет запись и, если доступна, оценку залога по оракулу в USDC.
