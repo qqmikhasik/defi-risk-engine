@@ -12,6 +12,7 @@ import urllib.error
 
 from protocol_snapshot import Rpc, address, hex_input
 from protocol_oracle_history import calldata, words
+from aave_events import market_events
 
 POOL = "0x87870bca3f3fd6335c3f4ce8392d69350b4fa4e2"
 PROVIDER = "0x2f39d218133afab8f2b819b1066c7e434ad94e9e"
@@ -127,7 +128,8 @@ def read_position(rpc, header, pt, user):
         frozen = bool((coll[0] | loan[0]) & (1 << 57))
         execution["opening_ltv_bps"] = ltv if not frozen and loan[0] & (1 << 58) else 0
         optional["execution"] = execution
-    return dict(**optional, number=int(header["number"], 16), hash=block_hash, parent=hex_input(header["parentHash"], 32),
+    return dict(**optional, event_sources=[oracle, source, address(coll[8]), address(loan[10])],
+                number=int(header["number"], 16), hash=block_hash, parent=hex_input(header["parentHash"], 32),
                 timestamp=timestamp, implementation=impl, revision=revision,
                 collateral=collateral, debt=debt, pt_price=pt_price, usdc_price=usdc_price,
                 pt_unit=10**((coll[0] >> 48) & 255), debt_unit=10**((loan[0] >> 48) & 255),
@@ -255,6 +257,11 @@ def print_row(row, mode, synthetic=False):
     fields.extend(row[k] for k in ("pt_price", "usdc_price", "pt_unit", "debt_unit", "bonus_bps"))
     fields.append(row.get("maturity", 0))
     fields.extend(trading_fields(row, synthetic))
+    if row.get("logs"):
+        fields.extend(("LOGS", len(row["logs"])))
+        for log in row["logs"]:
+            fields.extend((int(log["index"]), hex_input(log["address"], 20),
+                           "-" if log["topic"] == "-" else hex_input(log["topic"], 32)))
     print(*fields, sep="\t", flush=True)
 
 
@@ -311,6 +318,7 @@ def stream(rpc, pt, account, pause=time.sleep):
                 interrupted = True
                 continue
             row = read_position(rpc, header, pt, account)
+            row["logs"] = market_events(rpc, row, pt, USDC, POOL, PROVIDER)
             yield row
             headers[number] = block_hash
         except (OSError, http.client.IncompleteRead):

@@ -21,6 +21,10 @@ Blast и три независимых результата `eth_call` в пол
 python3 -B tests/aave_upgrade_history_test.py --binary build/defi-risk-engine
 ```
 
+Для FR-DATA-02/К1 файл `events-26392157-166-v1.jsonl` содержит журнальные индексы, контракты и сигнатуры событий тех же десяти блоков. На блоке 26392162 получены четыре события, на 26392164 восемнадцать. Остальные восемь блоков не содержат подходящих логов. Blast и MEV Blocker дали одинаковые записи по хешам всех десяти блоков. Автотест сопоставляет весь поток из 32 строк штатного CLI с последовательностью логов и завершений блоков. Команда `python3 -B tests/aave_upgrade_history_test.py --event-rpc URL --binary build/defi-risk-engine` повторяет чтение.
+
+В фильтр входят Pool и PoolConfigurator для PT и USDC, контракт залогового aToken, variableDebtUSDC, провайдер адресов, оракул и оба ценовых источника. Для сделки Pendle источник связывает перевод выбранного PT и событие Swap, проверяет PT из readTokens() и регистрацию пула в фабрике. Отдельный контрольный тест включает такую сделку, обновление резерва и изменение параметров оракула в одном блоке. [Ethereum-развёртывания Pendle](https://github.com/pendle-finance/pendle-core-v2-public/blob/main/deployments/1-core.json) · [Реестр фабрики](https://docs.pendle.finance/pendle-v2-dev/Contracts/PendleMarket/MarketFactory)
+
 Параметр `--position-rpc URL` повторяет три вызова на каждом из десяти блоков через
 указанный архивный узел. Параметр `--rpc URL` проверяет транзакцию обновления и
 реализацию до и после неё. При недоступном архивном состоянии команда завершается
@@ -73,11 +77,11 @@ CTest `Aave.ArchivedPaperOpening` подаёт публичные ответы �
 HTTP-узел закрепляет `latest` за архивным блоком. В файле
 [opening-22470514.json.gz](opening-22470514.json.gz) сохранены ответы, включая
 использованные поля receipt и заголовков. Первая команда выполняет офлайн-проверку,
-вторая повторяет чтения и обновляет этот файл.
+вторая повторяет чтения и обновляет этот файл. В архиве 67 ответов MEV Blocker, включая цепочку оракула и фильтры логов. SHA-256 gzip-файла 0291a89c9ac40c1a7d15466d07bc08d960c561f8c8ba4dbabd8847e018e2b01c.
 
 ```sh
 ctest --test-dir build -R Aave.ArchivedPaperOpening --output-on-failure
-python3 -B tests/check_aave_paper_archive.py ./build/defi-risk-engine --capture https://eth-mainnet.public.blastapi.io
+python3 -B tests/check_aave_paper_archive.py ./build/defi-risk-engine --capture https://rpc.mevblocker.io
 ```
 
 ## Возможность внешнего paper-trading

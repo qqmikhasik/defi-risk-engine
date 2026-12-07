@@ -86,7 +86,8 @@ class AaveTest(unittest.TestCase):
                         raise value
                     return hex(value)
                 return header(int(params[0], 16))
-        with patch("aave_source.read_position", side_effect=lambda _, h, *args: h):
+        with patch("aave_source.read_position", side_effect=lambda _, h, *args: h), \
+                patch("aave_source.market_events", return_value=[]):
             events = stream(Node(), "", "", lambda _: None)
             self.assertEqual([int(next(events)["number"], 16) for _ in range(3)], [100, 101, 102])
             self.assertEqual(next(events), ("INTERRUPTED", 102, header(102)["hash"]))
@@ -99,6 +100,41 @@ class AaveTest(unittest.TestCase):
     def test_discount_step(self):
         expected = (9 * WAD * 975) // (10 * 980)
         self.assertEqual(discount_upper(9000, 4 * WAD // 100, WAD // 100, 31536000 // 2), expected)
+
+    def test_all_market_events_on_pinned_block(self):
+        from aave_events import FACTORIES, SWAP, TRANSFER, market_events
+        from aave_source import USDC
+        block = "0x" + "11" * 32
+        def addr(n): return f"0x{n:040x}"
+        def word(n): return f"0x{n:064x}"
+        pt, market, feed, oracle = (addr(n) for n in (1, 2, 3, 4))
+        factory = sorted(FACTORIES)[0]
+        def log(index, emitter, topics):
+            return dict(logIndex=hex(index), blockNumber="0x64", blockHash=block,
+                        address=emitter, topics=topics, data="0x")
+        reserve = log(2, POOL, [word(42), word(int(USDC, 16))])
+        transfer = log(7, pt, [TRANSFER, word(2), word(99)])
+        trade = log(8, market, [SWAP, word(9), word(5)])
+        discount = log(9, feed, [word(55)])
+        foreign = log(10, POOL, [word(42), word(999)])
+        responses = {(oracle, "92bf2be0"): [5], (PROVIDER, "631adfca"): [6],
+                     (market, "2c8ce6bc"): [12, 1, 13],
+                     (factory, "58e6309f"): [1]}
+        class Node:
+            def read(_, method, params):
+                if method == "eth_call":
+                    self.assertEqual(params[1], dict(blockHash=block, requireCanonical=True))
+                    values = responses[params[0]["to"], params[0]["data"][2:10]]
+                    return "0x" + "".join(f"{value:064x}" for value in values)
+                self.assertEqual(method, "eth_getLogs")
+                self.assertEqual(params[0]["blockHash"], block)
+                if "address" in params[0]:
+                    return [discount, reserve, reserve, transfer, foreign]
+                self.assertEqual(params[0]["topics"], [SWAP])
+                return [trade]
+        row = dict(hash=block, number=100, event_sources=[oracle, feed, addr(7), addr(8)])
+        events = market_events(Node(), row, pt, USDC, POOL, PROVIDER)
+        self.assertEqual([(r["index"], r["address"]) for r in events], [(2, POOL), (8, market), (9, feed)])
 
     def test_pinned_emode_input(self):
         pt, debt = "0x" + "11" * 20, "0x" + "22" * 20
