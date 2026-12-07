@@ -580,10 +580,12 @@ TwapCalibrationAssessment assess_twap_calibration_windows(
                                            });
     result.selected_days = selected->days;
     result.validation_count = validation_origins.size();
+    result.validation_forecasts.reserve(validation_origins.size());
     for (const auto origin : validation_origins) {
         const auto observed = observed_twap_max(trades, origin, twap_seconds);
         const auto [q99, q999] = predict_twap_quantiles(trades, origin, twap_seconds,
                                                        result.selected_days, config);
+        result.validation_forecasts.push_back({origin, observed, q99, q999});
         result.q99_exceedances += observed > q99;
         result.q999_exceedances += observed > q999;
     }

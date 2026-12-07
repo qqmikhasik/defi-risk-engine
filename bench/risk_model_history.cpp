@@ -10,6 +10,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -97,7 +98,7 @@ void print_validation(std::string_view label, std::size_t exceedances, double pr
     std::cout << '\n';
 }
 
-void run_history(const char* path) {
+bool run_history(const char* path, bool show_forecasts) {
     // Параметры определены до сравнения результатов. Участок выбора окна заканчивается
     // раньше первой проверочной точки. Все даты в UTC, история начинается 25.03.2025.
     const auto training = forecast_origins(utc_day(2025, 4, 14), utc_day(2025, 5, 12), kDaySeconds);
@@ -123,22 +124,30 @@ void run_history(const char* path) {
                      result.q99_binomial_compatible);
     print_validation("q999", result.q999_exceedances, 0.001, result.validation_count,
                      result.q999_binomial_compatible);
+    if (show_forecasts) {
+        std::cout << "origin_utc,observed,q99,q999\n" << std::setprecision(std::numeric_limits<double>::max_digits10);
+        for (const auto& forecast : result.validation_forecasts) {
+            std::cout << forecast.origin << ',' << forecast.observed << ',' << forecast.q99 << ','
+                      << forecast.q999 << '\n';
+        }
+    }
+    return result.passed();
 }
 
 }  // namespace
 }  // namespace defi_risk
 
 int main(int argc, char** argv) {
-    if (argc != 2) {
-        std::cerr << "Укажите CSV с событиями PT-sUSDe для проверки FR-RISK-07/К3\n";
+    const bool show_forecasts = argc == 3 && std::string_view(argv[2]) == "--forecasts";
+    if (argc != 2 && !show_forecasts) {
+        std::cerr << "Укажите CSV с событиями PT-sUSDe для проверки FR-RISK-07/К3 и при необходимости --forecasts\n";
         return 2;
     }
     try {
         std::cout << std::setprecision(12);
-        defi_risk::run_history(argv[1]);
+        return defi_risk::run_history(argv[1], show_forecasts) ? 0 : 1;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
-        return 1;
+        return 2;
     }
-    return 0;
 }
