@@ -3,6 +3,10 @@
 
 import argparse
 from collections import deque
+from contextlib import ExitStack
+import filecmp
+import os
+import tempfile
 from dataclasses import dataclass
 import hashlib
 import json
@@ -14,6 +18,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from network_checkpoint import NetworkCheckpoint
 from protocol_snapshot import MORPHO, MarketNotFound, Rpc, ZERO, hex_input, snapshot
 
 
@@ -94,7 +99,7 @@ def indexed_rate_events(market, first, last):
 class BlockStream:
     """Принимает блок целиком после чтения привязанных к хешу логов и снимка."""
 
-    def __init__(self, nodes, market, account, read_snapshot=snapshot, index_has_rates=indexed_rate_events):
+    def __init__(self, nodes, market, account, read_snapshot=snapshot, index_has_rates=indexed_rate_events, checkpoint=None):
         self.nodes = nodes
         self.market = hex_input(market, 32)
         self.account = hex_input(account, 20)
@@ -109,6 +114,9 @@ class BlockStream:
         self.quotes = {}
         self.astate = None
 
+        if checkpoint:
+            checkpoint.restore(self, Header, Delivery)
+            return
         missing_market = None
         last_error = None
         for index, node in enumerate(nodes):
@@ -418,13 +426,44 @@ def encode(value):
 class Recorder:
     """Фиксирует только полностью обработанные C++ циклом запросы."""
 
-    def __init__(self, path, source=None):
+    def __init__(self, path, source=None, checkpoint=None):
         if source not in (None, SYNTHETIC_PAPER_SOURCE):
             raise ValueError("Неизвестное происхождение записи")
-        self.file = path.open("xb") if path else None
-        self.digest = hashlib.sha256()
+        self.checkpoint = checkpoint
         self.staged = []
-        self._write(encode({"schema": 1, "source": source} if source else {"schema": 1}))
+        self.pending_path = None
+        self.digest = hashlib.sha256()
+        header = encode({"schema": 1, "source": source} if source else {"schema": 1})
+        if path and checkpoint and checkpoint.replaying:
+            # Сначала воссоздаём полную запись во временном файле на том же томе.
+            with tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name+".recover-",
+                                             delete=False) as candidate:
+                self.file = candidate
+                replacement = Path(candidate.name)
+                try:
+                    self._write(header)
+                    for frame in checkpoint.history():
+                        self._write(encode(frame))
+                    candidate.flush()
+                    os.fsync(candidate.fileno())
+                    if path.exists():
+                        if path.is_symlink() or not path.is_file():
+                            raise ValueError("Для восстановления требуется обычный файл доставки")
+                        if not filecmp.cmp(path, replacement, shallow=False):
+                            os.link(path, str(replacement)+".damaged")
+                    replacement.replace(path)
+                finally:
+                    replacement.unlink(missing_ok=True)
+            self.file = path.open("ab")
+        elif path and checkpoint:
+            if path.exists() or path.is_symlink():
+                raise FileExistsError("Путь записи доставки уже занят: " + str(path))
+            self.file = None
+            self.pending_path = path
+            self.header = header
+        else:
+            self.file = path.open("xb") if path else None
+            self._write(header)
 
     def _write(self, line):
         if self.file:
@@ -432,15 +471,21 @@ class Recorder:
             self.digest.update(line)
 
     def stage(self, request, reply):
-        if self.file:
-            self.staged.append(encode([request, reply]))
+        if self.checkpoint or self.file:
+            self.staged.append((request, reply))
 
-    def accept(self):
+    def accept(self, stream=None):
+        if self.checkpoint:
+            self.checkpoint.commit(stream, self.staged)
+        if self.pending_path:
+            self.file = self.pending_path.open("xb")
+            self.pending_path = None
+            self._write(self.header)
         if self.file:
-            for line in self.staged:
-                self._write(line)
+            for frame in self.staged:
+                self._write(encode(frame))
             self.file.flush()
-            self.staged.clear()
+        self.staged.clear()
 
     def __enter__(self):
         return self
@@ -540,29 +585,47 @@ def reply_to_stdout(words):
     print("\t".join(words), flush=True)
 
 
-def ethereum_stream(request):
+def ethereum_stream(request, checkpoint=None):
     nodes = [ReadOnlyRpc(url) for url in request[4:]]
-    return BlockStream(nodes, request[2], request[3] if request[1] == "live" else ZERO)
+    return BlockStream(nodes, request[2], request[3] if request[1] == "live" else ZERO,
+                       checkpoint=checkpoint)
 
 
 def serve_live(options, *, open_stream=ethereum_stream, source=None):
     stream = None
-    with Recorder(options.record, source) as recording:
+    with ExitStack() as stack:
+        path = getattr(options, "checkpoint", None)
+        checkpoint = NetworkCheckpoint(path, getattr(options, "lease_fd", None)) if path else None
+        if checkpoint:
+            stack.callback(checkpoint.finish_session)
         for request in records_from_stdin():
             if request == ["META"]:
-                reply_to_stdout(["META", field(source), MISSING])
+                reply_to_stdout(["META", field(source), MISSING] + (["checkpoint"] if checkpoint else []))
                 continue
             if request[0] == "INIT" and len(request) >= 5 and stream is None:
-                stream = open_stream(request)
-                response = wire_event(stream.initial)
+                if checkpoint:
+                    checkpoint.identity(request, source, options.record)
+                restoring = checkpoint and checkpoint.replaying
+                stream = open_stream(request, checkpoint) if restoring else open_stream(request)
+                recording = stack.enter_context(Recorder(options.record, source, checkpoint))
                 # Секреты доступа к узлу никогда не входят в запись.
                 request = ["INIT"]
-            elif request == ["ACCEPT"]:
-                recording.accept()
-                reply_to_stdout(["ACCEPTED"])
-                continue
+                if restoring:
+                    reply_to_stdout(checkpoint.recorded(request))
+                    continue
+                response = wire_event(stream.initial)
             elif stream is None:
                 raise ValueError("Источник Ethereum не инициализирован")
+            elif request == ["ACCEPT"]:
+                if checkpoint and checkpoint.replaying:
+                    checkpoint.accepted_replay()
+                else:
+                    recording.accept(stream)
+                reply_to_stdout(["ACCEPTED"])
+                continue
+            elif checkpoint and checkpoint.replaying:
+                reply_to_stdout(checkpoint.recorded(request))
+                continue
             elif request == ["NEXT"]:
                 response = wire_event(stream.next())
             elif len(request) == 4 and request[0] == "QUOTE":
@@ -597,6 +660,8 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--record", type=Path)
     mode.add_argument("--replay", type=Path)
+    parser.add_argument("--checkpoint", type=Path)
+    parser.add_argument("--lease-fd", type=int)
     options = parser.parse_args()
     signal.signal(signal.SIGTERM, terminate)
     try:

@@ -110,10 +110,12 @@ CheckpointJournal::CheckpointJournal(const std::filesystem::path& journal, const
     lock_ = open(checkpoint_.c_str(), O_CLOEXEC | O_RDWR | O_CREAT | O_NOFOLLOW, 0600);
     if (lock_ < 0) throw std::invalid_argument("Не удалось открыть точку восстановления " + checkpoint_.string());
     try {
-        struct stat info{};
+        struct stat info{}, named{};
         if (flock(lock_, LOCK_EX | LOCK_NB) < 0)
             throw std::invalid_argument("Журнал уже использует другой процесс");
-        if (fstat(lock_, &info) < 0 || !S_ISREG(info.st_mode) || info.st_nlink != 1)
+        if (fstat(lock_, &info) < 0 || lstat(checkpoint_.c_str(), &named) < 0 ||
+            info.st_dev != named.st_dev || info.st_ino != named.st_ino ||
+            !S_ISREG(info.st_mode) || info.st_nlink != 1)
             throw std::invalid_argument("Требуется обычный отдельный файл контрольной точки");
         const bool fresh = info.st_size == 0;
         if (sqlite3_open_v2(checkpoint_.c_str(), &database_, 2 | 0x01000000, nullptr) != 0)

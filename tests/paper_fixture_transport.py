@@ -51,7 +51,7 @@ class FixtureStream(BlockStream):
         return call(self.nodes[self.source], block_hash, payload)
 
 
-def open_fixture(request):
+def open_fixture(request, checkpoint=None):
     if len(request) != 5 or request[1:4] not in (
             ["paper-trading", MARKET, "-"], ["live", MARKET, LIVE_ACCOUNT]):
         raise ValueError("Тестовый транспорт принимает только свой рынок и контрольный режим")
@@ -60,12 +60,14 @@ def open_fixture(request):
             or url.username or url.password or url.path != ENDPOINT or url.query or url.fragment):
         raise ValueError("Тестовый транспорт работает только с локальной HTTP фикстурой")
     account = ZERO if request[1] == "paper-trading" else LIVE_ACCOUNT
-    return FixtureStream([ReadOnlyRpc(request[4])], MARKET, account, read_snapshot=read_snapshot)
+    return FixtureStream([ReadOnlyRpc(request[4])], MARKET, account, read_snapshot=read_snapshot, checkpoint=checkpoint)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--record", type=Path)
+    parser.add_argument("--checkpoint", type=Path)
+    parser.add_argument("--lease-fd", type=int)
     options = parser.parse_args()
     signal.signal(signal.SIGTERM, terminate)
     try:
