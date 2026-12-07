@@ -241,7 +241,20 @@ AavePoint point(const std::string& line) {
             trading.quotes.push_back({static_cast<ExchangeLeg>(leg), amount_in, amount_out, synthetic != 0});
         }
     }
-    if (in >> extra) throw std::invalid_argument("Лишнее поле записи Aave");
+    if (in >> extra) {
+        std::uint64_t count{};
+        if (extra != "LOGS" || !(in >> count) || count > 65535)
+            throw std::invalid_argument("Неверный список логов Aave");
+        for (std::uint64_t i = 0; i < count; ++i) {
+            AaveLog log;
+            if (!(in >> log.index >> log.address >> log.topic) || log.address.size() != 42 ||
+                (log.topic != "-" && log.topic.size() != 66))
+                throw std::invalid_argument("Неполный лог Aave");
+            if (log.topic == "-") log.topic.clear();
+            out.logs.push_back(std::move(log));
+        }
+        if (in >> extra) throw std::invalid_argument("Лишнее поле записи Aave");
+    }
     return out;
 }
 
@@ -272,6 +285,7 @@ int run_aave_points(const RunSettings& s, const std::string& version, const std:
         initial = open_position(quotes, observation->block, observation->trading->market, s);
     }
     EventEngine engine(quotes, *execution, [&](const Position& p, const Event& e, const std::optional<ExitQuote>& q) {
+        if (e.kind == EventKind::log) return std::optional<RiskAssessment>{};
         const auto& o = *quotes.current;
         if (!o.trading || !o.upper_wad || o.maturity == 0)
             return std::optional<RiskAssessment>{};
@@ -302,8 +316,9 @@ int run_aave_points(const RunSettings& s, const std::string& version, const std:
     while (observation && !stop_requested()) {
         auto& o = *observation;
         Event event;
-        event.kind = o.kind; event.block = o.block; event.sequence = ++sequence;
+        event.kind = o.kind; event.block = o.block;
         if (o.kind != EventKind::end_block) {
+            event.sequence = ++sequence;
             auto saved = canonical.find(o.block.number);
             if (saved == canonical.end() || saved->second.block.hash != o.block.hash)
                 throw std::invalid_argument("Неизвестный опорный блок сообщения транспорта Aave");
@@ -328,6 +343,19 @@ int run_aave_points(const RunSettings& s, const std::string& version, const std:
             continue;
         }
         quotes.current = &o;
+        for (const auto& log : o.logs) {
+            Event entry;
+            entry.kind = EventKind::log;
+            entry.sequence = ++sequence;
+            entry.block = o.block;
+            entry.log_index = log.index;
+            entry.log_address = log.address;
+            entry.log_topic = log.topic;
+            const auto result = engine.process(entry);
+            journal.append(result);
+            console.append(result);
+        }
+        event.sequence = ++sequence;
         if (o.trading) event.costs = o.trading->market.costs;
         if (live) event.observed_position = Position{o.collateral, o.debt, 0, o.collateral != 0 || o.debt != 0};
         else if (engine.position().open) {

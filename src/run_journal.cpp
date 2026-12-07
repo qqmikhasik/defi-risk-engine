@@ -433,6 +433,10 @@ std::string encode_record(const EventResult& result, const std::optional<UInt256
     json.add("observed_oracle_price", optional_amount(event.observed_oracle_price));
     json.add("observed_log_implied_rate_wad", optional_amount(event.observed_log_implied_rate_wad));
     json.add("log_index", event.log_index ? std::to_string(*event.log_index) : "null");
+    if (event.log_index) {
+        json.add("log_address", event.log_address.empty() ? "null" : json_string(event.log_address));
+        json.add("log_topic", event.log_topic.empty() ? "null" : json_string(event.log_topic));
+    }
     json.add("issue", json_string(issue_name(event.issue)));
     json.add("common_ancestor", event.common_ancestor.empty() ? "null" :
                                 json_string(event.common_ancestor));

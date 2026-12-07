@@ -471,6 +471,8 @@ public:
         }
         if (row[8] != kMissing) {
             event.log_index = integer<std::uint64_t>(row[8]);
+            if (row[10] != kMissing) event.log_address = row[10];
+            if (row[11] != kMissing) event.log_topic = row[11].substr(0, row[11].find(','));
         }
 
         if (event.kind == EventKind::reorg) {

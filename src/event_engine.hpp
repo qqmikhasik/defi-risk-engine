@@ -93,6 +93,8 @@ struct Event {
     std::optional<UInt256> observed_oracle_price{}; ///< price() Morpho в масштабе 10^36.
     std::optional<UInt256> observed_log_implied_rate_wad{}; ///< ln implied rate, WAD.
     UInt256 accrued_collateral{};  ///< Прирост залога от индекса депозита Aave на событии.
+    std::string log_address{};     ///< Контракт, выпустивший лог.
+    std::string log_topic{};       ///< Сигнатура события (topic0), если она есть.
 };
 
 /// @brief Направление обмена в выбранном рынке, включая выкуп PT.

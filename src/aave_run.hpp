@@ -28,6 +28,13 @@ struct AaveTrading {
     std::vector<AaveQuote> quotes;  ///< Котировки, закреплённые за блоком.
 };
 
+/// Положение лога Aave или Pendle в Ethereum-блоке.
+struct AaveLog {
+    std::uint64_t index{};  ///< Индекс в Ethereum-блоке.
+    std::string address;    ///< Контракт резерва, рынка или оракула.
+    std::string topic;      ///< Сигнатура события (topic0).
+};
+
 /// Нормализованный снимок позиции в минимальных единицах, полученный для одного хеша.
 struct AavePoint {
     BlockRef block;  ///< Канонический блок наблюдения.
@@ -54,6 +61,7 @@ struct AavePoint {
     std::optional<UInt256> upper_wad;  ///< Верхняя граница LTV после изменения параметров в масштабе 10^18.
     std::uint64_t discount_updates{};  ///< Число изменений дисконта PT в блоке.
     EventKind kind{EventKind::end_block};  ///< Уведомление транспорта или завершённый блок.
+    std::vector<AaveLog> logs{};  ///< Полученные логи рынка до обработки снимка конца блока.
 };
 
 /// Обрабатывает поток уже открытой позиции; этот же путь используют live и тест режима ожидания.
