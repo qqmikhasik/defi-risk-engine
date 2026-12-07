@@ -63,6 +63,11 @@ MarketHistory::MarketHistory(const Dataset& data, const RunSettings& settings) :
     const bool synthetic = provenance == "synthetic";
     const bool historical_overlay = provenance == "historical_simulated_execution";
     simulated_quotes_ = synthetic || historical_overlay;
+    const auto cost_columns = data.query(
+        "SELECT name FROM pragma_table_info('quotes') WHERE name IN ('pool_fee_usdc','slippage_usdc')");
+    if (cost_columns.size() == 1)
+        throw std::invalid_argument("Для расходов котировки нужны комиссия и проскальзывание");
+    has_quote_costs_ = cost_columns.size() == 2;
     const auto oracle_kind = data.meta("oracle_kind");
     twap_ = oracle_kind == "pendle_pt_to_asset_twap";
     if (!(synthetic && oracle_kind == "synthetic-linear") && !twap_)
@@ -231,14 +236,21 @@ std::optional<Event> MarketHistory::next() {
 }
 QuoteResponse MarketHistory::quote(const QuoteRequest& req) {
     const auto leg = leg_name(req.leg);
-    const auto stored = data_.query("SELECT amount_out,oracle_out,missing FROM quotes "
-        "WHERE hash=? AND leg=? AND amount_in=?", {req.block.hash,leg,req.amount_in.str()});
+    const std::string columns = has_quote_costs_ ? ",pool_fee_usdc,slippage_usdc" : "";
+    const auto sql = "SELECT amount_out,oracle_out,missing" + columns +
+        " FROM quotes WHERE hash=? AND leg=? AND amount_in=?";
+    const auto stored = data_.query(sql.c_str(), {req.block.hash,leg,req.amount_in.str()});
     if (!stored.empty()) {
         const auto& r = stored.front();
         QuoteResponse q;
         if (r[0]) q.amount_out = UInt256(*r[0]);
         if (r[1]) q.oracle_amount_out = UInt256(*r[1]);
         q.pool_missing = field(r,2) == "1";
+        if (has_quote_costs_ && (r[3] || r[4])) {
+            if (!q.amount_out || q.pool_missing)
+                throw std::invalid_argument("Расходы пула требуют подтверждённую котировку");
+            q.included_costs = {UInt256(field(r,3)), {}, UInt256(field(r,4))};
+        }
         return q;
     }
     if (simulated_quotes_) {

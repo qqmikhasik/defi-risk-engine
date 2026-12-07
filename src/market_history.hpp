@@ -52,6 +52,7 @@ private:
     std::size_t cursor_{};
     std::int64_t maturity_{};
     bool simulated_quotes_{}, twap_{}, delivery_order_{}, indexed_morpho_{};
+    bool has_quote_costs_{};
     double epsilon_{};
     std::int64_t window_seconds_{};
     std::optional<TwapRiskResult> last_forecast_;
