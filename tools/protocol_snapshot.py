@@ -14,6 +14,7 @@ ZERO = "0x" + "00" * 20
 # Runtime bytecode включает immutable-параметры. Для иной версии тип остаётся unknown.
 ORACLE_SHA = "035ac54a5a1dff503069ae83bfdef6e064be8d2354ebcde9ba6f28a4622c130f"
 FEED_SHA = "1eb15aae9b1b4f3885ae81ed410c23f04d678cf1dbabadf3d7736f6304206795"
+OJO_ROOT_SHA = "d8f938bc77cef82ceef2ddca973c1e650479463c4296274f9f914dee56387001"
 
 
 class MarketNotFound(ValueError):
@@ -60,6 +61,62 @@ class Rpc:
             raise ValueError("узел вернул неполный пакет ответов")
         indexed = {reply["id"]: reply for reply in replies}
         return [self.result(indexed[item["id"]], item["id"], item["method"]) for item in payload]
+
+
+def ojo_inputs(out, call, code_hash):
+    """FR-RISK-13. Состав Ojo и входы обеих формул на том же каноническом блоке."""
+    oracle = out["oracle"]
+    feed = address(call(oracle, "f50a4718")[0])  # BASE_FEED_1
+    # У этой сборки MorphoChainlinkOracleV2 остальные три фида и оба vault нулевые.
+    # Хеш клона EIP-1167 одновременно фиксирует адрес его реализации OjoPTFeed.
+    if (code_hash(feed) != "77af73f06ef283696a0eacf8691276af25bbf800b66f6668a89ef3d53cefc0c3"
+            or code_hash("0x5aab95e3c6f9ba0ccfa0a17c2c7235633c7c6585")
+            != "df3b4bf3a5402f0358a74bb0cc9c4a5516d297c6726ffc48f795ec435c502d77"):
+        return
+    twap = address(call(feed, "d84bd024")[0])  # FEED_1
+    adapter = address(call(feed, "41299f94")[0])  # FEED_2
+    if (code_hash(twap) != "82f62b3baa0eaa6b2d008859cb048f4b151a70318cc1dfca9790555803dba131"
+            or code_hash(adapter) != "b7a8a3dbd413d23e488c3fd8ba9c3d0fc06c3f5068997b27003f9e4bd958f638"):
+        return
+    inner = address(call(adapter, "ea56d3db")[0])  # innerOracle
+    if code_hash(inner) != "b5703c036ff592635a2d0089f73a34fd9618a81b84dcdeadd44df706ba6e1340":
+        return
+    market = address(call(twap, "80f55605")[0])
+    sy, pt, yt = map(address, call(market, "2c8ce6bc", words=3))
+    expiry, = call(inner, "204f83f9")
+    if (pt != out["collateral_token"] or address(call(inner, "d94073d4")[0]) != pt
+            or call(market, "e184c9be")[0] != expiry or call(twap, "0aa33a24")[0] != 1):
+        raise ValueError("Разные PT или сроки погашения в компонентах Ojo")
+    window, = call(twap, "26d89545")
+    offset, count, before, now = call(market, "883bdbfd", (32, 2, window, 0), words=4)
+    if not window or (offset, count) != (32, 2) or before > now:
+        raise ValueError("Непригодные наблюдения Pendle в цепочке Ojo")
+    _, twap_answer, _, t1, _ = call(twap, "feaf968c", words=5)
+    _, linear_answer, _, t2, _ = call(adapter, "feaf968c", words=5)
+    active = address(call(feed, "72b14462")[0])  # getActiveOracle
+    scale, = call(oracle, "ce4b5bbe")
+    discount, = call(inner, "598e5451")
+    timestamp = out["timestamp"]
+    threshold, = call(feed, "7215b0bf")
+    if threshold != 86400 or any(t > timestamp or (t and timestamp - t > threshold) for t in (t1, t2)):
+        raise ValueError("Устаревший фид Ojo или неизвестный предел давности")
+    if (not 0 < min(twap_answer, linear_answer) <= max(twap_answer, linear_answer) < 2**64
+            or linear_answer != 10**18 - discount * max(0, expiry - timestamp) // (365 * 86400)
+            or active != (twap if twap_answer <= linear_answer else adapter)
+            or int(out["oracle_price"]) != min(twap_answer, linear_answer) * scale):
+        raise ValueError("Компоненты Ojo расходятся с price() или getActiveOracle()")
+    sy_index, = call(sy, "3ba0b9a9")
+    py_index, = call(yt, "d2a3584e")
+    cached, = call(yt, "516399df")
+    last_block, = call(yt, "60e0a9e1")
+    out.update(oracle_type="ojo_pt_feed", pendle_market=market, expiry=expiry, base_feed=feed,
+               twap_feed=twap, linear_feed=adapter, linear_oracle=inner, active_feed=active,
+               hybrid_twap=str(twap_answer), hybrid_linear=str(linear_answer),
+               hybrid_twap_at=t1, hybrid_linear_at=t2, hybrid_discount=str(discount),
+               hybrid_active="twap" if active == twap else "linear", twap_seconds=window,
+               twap_cumulative_before=str(before), twap_cumulative_now=str(now), twap_sy_index=str(sy_index),
+               twap_py_index=str(py_index), twap_index_cached=int(bool(cached) and last_block == out["block_number"]),
+               twap_scale=str(scale), feed_updated_at=t1 if active == twap else t2)
 
 
 def snapshot(rpc, market_id, account, block):
@@ -119,6 +176,8 @@ def snapshot(rpc, market_id, account, block):
             out.update(oracle_type="pendle_pt_to_asset_twap", pendle_market=market, twap_seconds=duration,
                        expiry=expiry, base_feed=feed, base_feed_answer=str(answer),
                        feed_updated_at=updated_at, oracle_scale_factor=str(scale))
+    if digest == OJO_ROOT_SHA:
+        ojo_inputs(out, call, code_hash)
     return out
 
 

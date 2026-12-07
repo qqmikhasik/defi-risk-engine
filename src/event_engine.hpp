@@ -323,6 +323,7 @@ struct ObservedRisk {
     std::optional<double> upper_ltv{};                ///< Верхняя граница по подтверждённому прогнозу.
     std::optional<double> liquidation_probability{};  ///< Вероятность по тому же прогнозу.
     std::string warning;                             ///< Ограничения статистической калибровки.
+    std::string oracle_component{};                  ///< Действующая составляющая Ojo PT Feed.
 };
 
 /// @brief Единая запись для журнала, консоли и отчёта.
