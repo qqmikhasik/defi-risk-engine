@@ -37,6 +37,7 @@ namespace defi_risk {
 namespace {
 
 constexpr std::string_view kMissing = "-";
+constexpr std::string_view kSyntheticPaperSource = "synthetic-paper-fixture-v1";
 constexpr std::string_view kUsdc = "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48";
 const UInt256 kWad(1000000000000000000ULL);
 constexpr std::int64_t kCalibrationSeconds = 14 * 24 * 60 * 60;
@@ -344,14 +345,21 @@ public:
     NetworkSource(const RunSettings& settings, bool replay)
         : wire_(settings.recording, replay), live_(settings.mode == "live") {
         std::vector<std::string> init{"INIT"};
-        if (replay) {
-            const auto provenance = wire_.request({"META"});
-            if (provenance.size() != 3 || provenance.front() != "META") {
-                throw std::invalid_argument("Нет подписи происхождения входной записи");
-            }
+        const auto provenance = wire_.request({"META"});
+        if (provenance.size() != 3 || provenance.front() != "META" ||
+            (replay && (provenance[1] == kMissing || provenance[2] == kMissing))) {
+            throw std::invalid_argument("Нет подтверждения происхождения источника");
+        }
+        if (provenance[1] != kMissing) {
             version = provenance[1];
+        }
+        if (provenance[2] != kMissing) {
             digest = provenance[2];
-        } else {
+        }
+        if (version == kSyntheticPaperSource && live_) {
+            throw std::invalid_argument("Синтетический источник доступен только в имитации");
+        }
+        if (!replay) {
             init.push_back(settings.mode);
             init.push_back(settings.market);
             init.push_back(settings.account.empty() ? "-" : settings.account);
@@ -572,6 +580,10 @@ int run_market(const RunSettings& settings, bool replay) {
     }
     NetworkSource source(settings, replay);
     const auto& initial = *source.observation(source.start);
+    if ((initial.oracle_type == "linear" || initial.oracle_type == "synthetic-linear") &&
+        !settings.has_depeg) {
+        throw std::invalid_argument("depeg: обязательный параметр линейного оракула Morpho");
+    }
     Position position;
     if (settings.mode == "live") {
         position = read_live_position(initial);
@@ -592,8 +604,12 @@ int run_market(const RunSettings& settings, bool replay) {
     }
 
     JournalContext context;
+    if (source.version == kSyntheticPaperSource) {
+        context.network = "synthetic";
+    }
+    context.provenance = source.version == kSyntheticPaperSource
+        ? "synthetic_paper_fixture" : replay ? "recorded_delivery" : "ethereum_rpc";
     context.start_block = source.start;
-    context.provenance = replay ? "recorded_delivery" : "ethereum_rpc";
     context.dataset_version = source.version;
     context.dataset_sha256 = source.digest;
     context.opening_costs = initial.risk && settings.mode != "live" ? initial.risk->costs : Costs{};

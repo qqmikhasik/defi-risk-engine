@@ -16,6 +16,10 @@ ORACLE_SHA = "035ac54a5a1dff503069ae83bfdef6e064be8d2354ebcde9ba6f28a4622c130f"
 FEED_SHA = "1eb15aae9b1b4f3885ae81ed410c23f04d678cf1dbabadf3d7736f6304206795"
 
 
+class MarketNotFound(ValueError):
+    """Рынок Morpho отсутствует на проверенном блоке (FR-MODE-05/К5)."""
+
+
 def hex_input(value, size):
     if not isinstance(value, str) or not re.fullmatch(r"0x[0-9a-fA-F]{%d}" % (size * 2), value):
         raise ValueError(f"ожидается hex-строка длиной {size} байт")
@@ -90,7 +94,7 @@ def snapshot(rpc, market_id, account, block):
     params = call(MORPHO, "2c3c9157", [mid], 5)  # idToMarketParams
     loan, token, oracle, irm = map(address, params[:4])
     if loan == ZERO or token == ZERO or oracle == ZERO:
-        raise ValueError(f"рынок {market_id} не найден на блоке {number}")
+        raise MarketNotFound(f"рынок {market_id} не найден на блоке {number}")
     state = call(MORPHO, "5c60e39a", [mid], 6)  # market
     _, shares, collateral = call(MORPHO, "93c52062", [mid, int(account, 16)], 3)  # position
     rate = 0 if irm == ZERO else call(irm, "8c00bf6b", params + state)[0]  # borrowRateView

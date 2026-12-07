@@ -27,6 +27,14 @@ add_test(NAME ProtocolMorpho.TwapFromPublishedSwaps COMMAND ${Python3_EXECUTABLE
     ${CMAKE_CURRENT_SOURCE_DIR}/protocol_replay_rates.py
     ${PROJECT_SOURCE_DIR}/bench/risk_model_pt_susde_31jul2025.csv
     ${PROJECT_SOURCE_DIR}/data/protocol_morpho/oracle-v1.jsonl)
+add_test(NAME Backtest.OfflineSocketsDisabled COMMAND ${Python3_EXECUTABLE} -B
+    ${CMAKE_CURRENT_SOURCE_DIR}/check_offline_cli.py $<TARGET_FILE:defi-risk-engine> ${PROJECT_SOURCE_DIR}/examples)
+add_test(NAME Network.SettingsAndRecommendations COMMAND ${Python3_EXECUTABLE} -B
+    ${CMAKE_CURRENT_SOURCE_DIR}/check_modes_cli.py $<TARGET_FILE:defi-risk-engine> ${PROJECT_SOURCE_DIR}/examples)
+add_test(NAME Backtest.DiscountedReport COMMAND ${Python3_EXECUTABLE} -B
+    ${CMAKE_CURRENT_SOURCE_DIR}/check_discount_report_cli.py $<TARGET_FILE:defi-risk-engine>)
+add_test(NAME Network.PaperRecordingRoundTrip COMMAND ${Python3_EXECUTABLE} -B
+    ${CMAKE_CURRENT_SOURCE_DIR}/check_paper_cli.py $<TARGET_FILE:defi-risk-engine> ${PROJECT_SOURCE_DIR})
 add_test(NAME Aave.UpgradeHistory COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/aave_upgrade_history_test.py)
 add_test(NAME Aave.Source COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/aave_source_test.py)
 add_test(NAME Aave.CommandLine COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/aave_cli_test.py $<TARGET_FILE:defi-risk-engine>)

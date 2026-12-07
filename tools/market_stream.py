@@ -12,7 +12,7 @@ import sys
 import time
 import urllib.error
 
-from protocol_snapshot import MORPHO, Rpc, ZERO, hex_input, snapshot
+from protocol_snapshot import MORPHO, MarketNotFound, Rpc, ZERO, hex_input, snapshot
 
 
 READ_METHODS = {
@@ -20,6 +20,7 @@ READ_METHODS = {
 }
 RPC_ERRORS = (OSError, TimeoutError, urllib.error.URLError, ValueError, TypeError, KeyError)
 MISSING = "-"
+SYNTHETIC_PAPER_SOURCE = "synthetic-paper-fixture-v1"
 # IPMarket.readState(address) и IPMarket.UpdateImpliedRate(uint256,uint256).
 READ_PENDLE_STATE = "0x794052f3" + "0" * 64
 UPDATE_IMPLIED_RATE = "0x5c0e21d57bb4cf91d8fe238d6f92e2685a695371b19209afcce6217b478f83e1"
@@ -83,6 +84,7 @@ class BlockStream:
         self.quotes = {}
         self.astate = None
 
+        missing_market = None
         for index, node in enumerate(nodes):
             try:
                 if int(node.read("eth_chainId", []), 16) != 1:
@@ -94,9 +96,14 @@ class BlockStream:
                 self.accepted[head.number] = head
                 self.observations[head.hash] = initial
                 break
+            except MarketNotFound as error:
+                if missing_market is None:
+                    missing_market = error
             except RPC_ERRORS:
                 continue
         else:
+            if missing_market is not None:
+                raise missing_market
             raise ValueError("Нет доступного начального снимка выбранного рынка Ethereum")
 
     @staticmethod
@@ -358,11 +365,13 @@ def encode(value):
 class Recorder:
     """Фиксирует только полностью обработанные C++ циклом запросы."""
 
-    def __init__(self, path):
+    def __init__(self, path, source=None):
+        if source not in (None, SYNTHETIC_PAPER_SOURCE):
+            raise ValueError("Неизвестное происхождение записи")
         self.file = path.open("xb") if path else None
         self.digest = hashlib.sha256()
         self.staged = []
-        self._write(encode({"schema": 1}))
+        self._write(encode({"schema": 1, "source": source} if source else {"schema": 1}))
 
     def _write(self, line):
         if self.file:
@@ -394,19 +403,23 @@ class Replay:
 
     def __init__(self, path):
         lines = path.read_bytes().splitlines(keepends=True)
-        if len(lines) < 3 or json.loads(lines[0]) != {"schema": 1}:
+        if len(lines) < 3:
+            raise ValueError("Неподдерживаемая схема записи сети")
+        header = json.loads(lines[0])
+        if header not in ({"schema": 1}, {"schema": 1, "source": SYNTHETIC_PAPER_SOURCE}):
             raise ValueError("Неподдерживаемая схема записи сети")
         digest = hashlib.sha256(b"".join(lines[:-1])).hexdigest()
         if json.loads(lines[-1]) != {"sha256": digest}:
             raise ValueError("SHA-256 записи сети не совпадает с её содержимым")
         self.digest = digest
+        self.source = header.get("source", "paper-stream-v1")
         self.rows = iter(json.loads(line) for line in lines[1:-1])
 
     def respond(self, request):
         if request == ["ACCEPT"]:
             return ["ACCEPTED"]
         if request == ["META"]:
-            return ["META", "paper-stream-v1", self.digest]
+            return ["META", self.source, self.digest]
         recorded = next(self.rows, None)
         if recorded is None and request == ["NEXT"]:
             return ["EOF"]
@@ -464,13 +477,20 @@ def reply_to_stdout(words):
     print("\t".join(words), flush=True)
 
 
-def serve_live(options):
+def ethereum_stream(request):
+    nodes = [ReadOnlyRpc(url) for url in request[4:]]
+    return BlockStream(nodes, request[2], request[3] if request[1] == "live" else ZERO)
+
+
+def serve_live(options, *, open_stream=ethereum_stream, source=None):
     stream = None
-    with Recorder(options.record) as recording:
+    with Recorder(options.record, source) as recording:
         for request in records_from_stdin():
+            if request == ["META"]:
+                reply_to_stdout(["META", field(source), MISSING])
+                continue
             if request[0] == "INIT" and len(request) >= 5 and stream is None:
-                nodes = [ReadOnlyRpc(url) for url in request[4:]]
-                stream = BlockStream(nodes, request[2], request[3] if request[1] == "live" else ZERO)
+                stream = open_stream(request)
                 response = wire_event(stream.initial)
                 # Секреты доступа к узлу никогда не входят в запись.
                 request = ["INIT"]

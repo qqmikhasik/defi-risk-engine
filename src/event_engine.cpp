@@ -372,7 +372,18 @@ ExecutionDecision RecommendationExecution::on_decision(const Event&, const Decis
         case Action::hold: return {std::nullopt, "Держать позицию"};
         case Action::reduce_leverage: action = "Сократить плечо"; break;
         case Action::increase_leverage: action = "Нарастить плечо"; break;
-        case Action::close: action = "Закрыть позицию"; break;
+        case Action::close: {
+            std::string recommendation = "Закрыть позицию на " + venue_;
+            if (decision.collateral_amount != 0) {
+                recommendation += ", продать " + decision.collateral_amount.str() +
+                                  " минимальных единиц PT";
+            }
+            if (decision.debt_amount != 0) {
+                recommendation += ", погасить " + decision.debt_amount.str() +
+                                  " минимальных единиц " + token_;
+            }
+            return {std::nullopt, std::move(recommendation)};
+        }
     }
     return {std::nullopt, action + " на " + venue_ + ", долг: " + decision.debt_amount.str() +
                           " минимальных единиц " + token_};
