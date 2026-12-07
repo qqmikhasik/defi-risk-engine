@@ -358,14 +358,9 @@ bool verify_twap_price(const std::vector<std::string>& row, const BlockRef& head
     const auto scale = UInt256(row.at(47));
     if (snapshot.oracle_type == "meta_pendle_twap") {
         if (row.size() != 53 || (row[52] != "primary" && row[52] != "backup")) return false;
-        const auto numerator = UInt256(row[50]);
-        const auto denominator = UInt256(row[51]);
-        if (numerator == 0 || denominator == 0) return false;
-        const auto backup = twap * numerator / denominator;
         const bool primary_active = row[52] == "primary";
-        if (backup != UInt256(row[48]) || (primary_active ? twap * scale : backup) != snapshot.oracle) {
-            return false;
-        }
+        if (!matches_meta_twap_price(twap, scale, UInt256(row[50]), UInt256(row[51]), UInt256(row[48]),
+                                     primary_active, snapshot.oracle)) return false;
         snapshot.meta_component = primary_active ? "Основной TWAP Pendle" : "Резервный TWAP Pendle × USDe/USD ÷ USDC/USD";
         return true;
     }

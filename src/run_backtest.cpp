@@ -47,6 +47,10 @@ int run_backtest(const RunSettings& settings, bool step) {
         p.borrow_shares = morpho_borrow_shares_up(p.debt, index->total_assets, index->total_shares);
         p.debt = morpho_debt_assets(*index, *p.borrow_shares);
     }
+    const auto available = source.available_borrow(start);
+    if (available && p.debt > *available)
+        throw std::invalid_argument("Запрошенный долг превышает доступную ликвидность рынка Morpho на блоке " +
+                                    std::to_string(start.number));
     JournalContext context;
     context.network=data.meta("network"); context.dataset_version=data.version;
     context.provenance=data.meta("provenance");
