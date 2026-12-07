@@ -21,6 +21,7 @@ struct AavePoint {
     UInt256 repaid, seized;
     std::optional<UInt256> rate_wad, upper_wad;
     std::uint64_t discount_updates{};
+    EventKind kind{EventKind::end_block};  ///< Уведомление транспорта или завершённый блок.
 };
 
 /// Обрабатывает поток уже открытой позиции; этот же путь используют live и тест режима ожидания.

@@ -66,6 +66,35 @@ class AaveTest(unittest.TestCase):
                 self.assertEqual([r[13] for r in lines[1:]], ["none"] * 4 + ["warn" if mode == "live" else "assumed_full"] * 2)
                 self.assertEqual(lines[4][-2:], [str(9*WAD*975//(10*980)), "1"])
 
+    def test_disconnect_backfill_and_same_height_reorganization(self):
+        from unittest.mock import patch
+        from aave_source import stream
+
+        branch = 0
+        def header(number):
+            suffix = branch if number >= 104 else 0
+            parent = branch if number > 104 else 0
+            return dict(number=hex(number), hash=f"0x{number * 2 + suffix:064x}",
+                        parentHash=f"0x{(number - 1) * 2 + parent:064x}")
+        heads = iter([100, 101, 102, ConnectionResetError(), *([114] * 15)])
+        class Node:
+            def read(_, method, params):
+                if method == "eth_blockNumber":
+                    value = next(heads)
+                    if isinstance(value, Exception):
+                        raise value
+                    return hex(value)
+                return header(int(params[0], 16))
+        with patch("aave_source.read_position", side_effect=lambda _, h, *args: h):
+            events = stream(Node(), "", "", "live", lambda _: None)
+            self.assertEqual([int(next(events)["number"], 16) for _ in range(3)], [100, 101, 102])
+            self.assertEqual(next(events), ("INTERRUPTED", 102, header(102)["hash"]))
+            self.assertEqual([int(next(events)["number"], 16) for _ in range(12)], list(range(103, 115)))
+            self.assertEqual(next(events), ("RECOVERED", 114, header(114)["hash"]))
+            branch = 1
+            self.assertEqual(next(events), ("REORG", 103, header(103)["hash"]))
+            self.assertEqual(next(events)["hash"], header(104)["hash"])
+
     def test_discount_step(self):
         expected = (9 * WAD * 975) // (10 * 980)
         self.assertEqual(discount_upper(9000, 4 * WAD // 100, WAD // 100, 31536000 // 2), expected)

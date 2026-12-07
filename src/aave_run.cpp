@@ -8,6 +8,7 @@
 #include <csignal>
 #include <fcntl.h>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <limits>
 #include <poll.h>
@@ -107,6 +108,15 @@ AavePoint point(const std::string& line) {
     unsigned known;
     std::string c, d, hf, lt, cv, dv, repaid, seized, rate, upper, extra;
     std::istringstream in(line);
+    if (line.starts_with("INTERRUPTED ") || line.starts_with("RECOVERED ") || line.starts_with("REORG ") ||
+        line.starts_with("INTERRUPTED\t") || line.starts_with("RECOVERED\t") || line.starts_with("REORG\t")) {
+        std::string kind;
+        if (!(in >> kind >> out.block.number >> out.block.hash) || in >> extra)
+            throw std::invalid_argument("Неверная запись состояния транспорта Aave");
+        out.kind = kind == "INTERRUPTED" ? EventKind::interrupted :
+                   kind == "RECOVERED" ? EventKind::recovered : EventKind::reorg;
+        return out;
+    }
     if (!(in >> out.block.number >> out.block.hash >> out.block.parent_hash >> out.block.timestamp
              >> out.implementation >> out.revision >> c >> d >> hf >> lt >> cv >> dv >> known
               >> out.action >> repaid >> seized >> rate >> upper >> out.discount_updates) || known > 1 || in >> extra)
@@ -148,10 +158,29 @@ int run_aave_points(const RunSettings& s, const std::string& version, const std:
     RunJournal journal(s, context);
     std::uint64_t sequence = 0;
     std::optional<AavePoint> previous;
+    std::map<std::uint64_t, AavePoint> canonical;
     while (observation && !stop_requested()) {
         const auto& o = *observation;
         Event event;
-        event.kind = EventKind::end_block; event.block = o.block; event.sequence = ++sequence;
+        event.kind = o.kind; event.block = o.block; event.sequence = ++sequence;
+        if (o.kind != EventKind::end_block) {
+            auto saved = canonical.find(o.block.number);
+            if (saved == canonical.end() || saved->second.block.hash != o.block.hash)
+                throw std::invalid_argument("Неизвестный опорный блок сообщения транспорта Aave");
+            event.block = saved->second.block;
+            if (o.kind == EventKind::reorg) {
+                event.common_ancestor = event.block.hash;
+                previous = saved->second;
+                canonical.erase(std::next(saved), canonical.end());
+            } else if (o.kind == EventKind::interrupted) {
+                event.issue = DataIssue::disconnected;
+            }
+            auto control = engine.process(event);
+            std::cout << "Блок " << event.block.number << ": " << control.reason << std::endl;
+            journal.append(control);
+            observation = next();
+            continue;
+        }
         const bool live = s.mode == "live";
         if (live) event.observed_position = Position{o.collateral, o.debt, 0, o.collateral != 0 || o.debt != 0};
         else if (engine.position().open) {
@@ -201,6 +230,7 @@ int run_aave_points(const RunSettings& s, const std::string& version, const std:
         result.reason += metrics;
         std::cout << metrics << '\n';
         journal.append(result);
+        canonical.insert_or_assign(o.block.number, o);
         previous = o;
         if (!live && !engine.position().open) break;
         observation = next();
