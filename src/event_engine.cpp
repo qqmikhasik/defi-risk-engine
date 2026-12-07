@@ -605,7 +605,8 @@ EventResult EventEngine::process(const Event& event) {
         populate(state_, result);
         return result;
     }
-    if (event.kind == EventKind::interrupted || pauses_decisions(event.issue)) {
+    const bool unverified_oracle = event.kind == EventKind::end_block && event.oracle_price_unverified;
+    if (event.kind == EventKind::interrupted || (pauses_decisions(event.issue) && !unverified_oracle)) {
         state_.issue = event.issue == DataIssue::none ? DataIssue::disconnected : event.issue;
         result.status = EventStatus::paused;
         add_reason(result, issue_reason(state_.issue));
@@ -680,11 +681,21 @@ EventResult EventEngine::process(const Event& event) {
     }
 
     State proposed = state_;
-    apply_market(event, proposed, result);
-    if (event.kind == EventKind::end_block) {
-        settle(event, proposed, result);
+    if (unverified_oracle) {
+        result.status = EventStatus::paused;
+        add_reason(result, "Расчётная цена оракула на историческом блоке не подтверждена");
+        if (proposed.pending && proposed.pending->decision_block.number < event.block.number) {
+            result.operations.push_back(cancelled(*proposed.pending, proposed.position,
+                "Цена оракула не подтверждена на блоке исполнения приказа"));
+            proposed.pending.reset();
+        }
+    } else {
+        apply_market(event, proposed, result);
+        if (event.kind == EventKind::end_block) {
+            settle(event, proposed, result);
+        }
+        decide(event, proposed, result);
     }
-    decide(event, proposed, result);
     populate(proposed, result);
 
     if (!active_) {

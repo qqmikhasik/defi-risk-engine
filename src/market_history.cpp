@@ -221,7 +221,10 @@ std::optional<Event> MarketHistory::next() {
             e.morpho_lltv_wad = o->lltv_wad;
             e.morpho_borrow_index = borrow_index(e.block);
         }
-        else if (e.issue == DataIssue::none) e.issue = DataIssue::missing_data;
+        else if (e.issue == DataIssue::none) {
+            e.issue = DataIssue::missing_data;
+            e.oracle_price_unverified = !delivery_order_ && e.kind == EventKind::end_block;
+        }
     }
     e.matured = e.block.timestamp >= maturity_;
     return e;
