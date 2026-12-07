@@ -11,8 +11,10 @@
 Начните с чистого каталога в Ubuntu 24.04. SHA сдаваемой версии указан в отчёте приёмки PR. Команда `git rev-parse HEAD` позволяет его проверить.
 
 ```sh
-git clone --branch codex/implementation https://github.com/qqmikhasik/defi-risk-engine.git
+git clone https://github.com/qqmikhasik/defi-risk-engine.git
 cd defi-risk-engine
+git fetch origin refs/pull/1/head
+git switch --detach FETCH_HEAD
 git rev-parse HEAD
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DDRE_WARNINGS_AS_ERRORS=ON
 cmake --build build --parallel
@@ -41,6 +43,14 @@ ctest --test-dir build -R '^Backtest.CommandLineAcceptance$' -V
 Прочтите строку с блоками 100 и 101. Досрочный выход даёт +1000 USDC. Если удерживать позицию, выкуп даёт 5000 USDC при прогнозном долге 5962,666667 USDC. Раньше дефицит превращался в `null`, и движок рекомендовал держать. Исправленная программа сравнивает два числа со знаком, выбирает `close` и закрывает позицию на следующем блоке. Суммы в журнале заданы в миллионных долях USDC. Отсутствующая котировка по-прежнему обозначается `null`. [Сквозная регрессия](../tests/check_cli.py)
 
 ## 4. Перейти от синтетики к архиву
+
+```sh
+ctest --test-dir build -R '^(Morpho|Aave)\.HistoricalBacktest$' -V
+```
+
+Сопоставьте две январские позиции. На Morpho при капитале 100 USDC свободный заём на первом блоке составляет 0,193173 USDC, поэтому целевой LTV задан равным 0,001. Прочитайте в выводе три значения `rebalance_cost_usdc_raw` в миллионных долях USDC. Это прогноз расходов на газ для нижней границы LTV. Все три решения были `hold`, в отчёте остались только расходы открытия. На Aave при капитале 1 000 USDC наибольшей статьёй оказалось проскальзывание виртуальной покупки (176,366300 USDC). Для этого открытия есть отдельная квитанция реальной сделки, из которой взят газ. Даты этих прогонов относятся к январю, 5 февраля наступает погашение PT. [Четыре результата](../README.md) · [Исходные данные Morpho](../data/protocol_morpho/README.md) · [Исходные данные Aave](../data/protocol_aave/README.md)
+
+Для проверки состояния реальных счетов и расчёта долга на более длинной последовательности блоков выполните
 
 ```sh
 mkdir -p build/history
