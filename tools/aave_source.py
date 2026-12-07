@@ -2,6 +2,7 @@
 """FR-POS-12, FR-DATA-01/07. Состояние одной позиции Ethereum Core в закреплённом блоке."""
 import argparse
 import hashlib
+import http.client
 import json
 from pathlib import Path
 import sqlite3
@@ -178,6 +179,54 @@ def print_row(row, mode):
     print(*fields, sep="\t", flush=True)
 
 
+def stream(rpc, pt, account, mode, pause=time.sleep):
+    """Читает следующее состояние только после успешного чтения всех полей текущего."""
+    headers = {}
+    interrupted = False
+    while True:
+        try:
+            height = int(rpc.read("eth_blockNumber", []), 16)
+            tip = next(reversed(headers), None)
+            number = height if tip is None else min(tip + 1, height)
+            header = rpc.read("eth_getBlockByNumber", [hex(number), False])
+            if int(header["number"], 16) != number:
+                raise ValueError("узел вернул другой блок")
+            block_hash = hex_input(header["hash"], 32)
+            if tip is not None and (number <= tip or header["parentHash"].lower() != headers[tip]):
+                if number <= tip and headers.get(number) == block_hash:
+                    if number == tip and interrupted:
+                        yield ("RECOVERED", tip, headers[tip])
+                        interrupted = False
+                    pause(1)
+                    continue
+                ancestor = min(tip, number - 1)
+                while ancestor in headers:
+                    canonical = rpc.read("eth_getBlockByNumber", [hex(ancestor), False])
+                    if int(canonical["number"], 16) == ancestor and canonical["hash"].lower() == headers[ancestor]:
+                        break
+                    ancestor -= 1
+                if ancestor not in headers:
+                    raise ValueError("реорганизация глубже исходного снимка Aave")
+                yield ("REORG", ancestor, headers[ancestor])
+                for orphan in range(ancestor + 1, tip + 1):
+                    del headers[orphan]
+                interrupted = True
+                continue
+            row = read_position(rpc, header, pt, account)
+            yield row
+            headers[number] = block_hash
+            if interrupted and number == height:
+                # На серии пропущенных блоков решение разрешается только на подтверждённой вершине.
+                continue
+        except (OSError, http.client.IncompleteRead):
+            if not interrupted and headers:
+                tip = next(reversed(headers))
+                yield ("INTERRUPTED", tip, headers[tip])
+            print("Связь с узлом Aave прервана, повтор чтения", file=sys.stderr, flush=True)
+            interrupted = True
+            pause(1)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("mode", choices=["backtest", "paper-trading", "live"])
@@ -214,19 +263,11 @@ def main():
     if int(rpc.read("eth_chainId", []), 16) != 1:
         raise ValueError("ожидается Ethereum Core")
     print("META", "ethereum-mainnet", "-", sep="\t", flush=True)
-    next_block = None
-    while True:
-        height = int(rpc.read("eth_blockNumber", []), 16)
-        if next_block is None:
-            next_block = height
-        if next_block > height:
-            time.sleep(1)
-            continue
-        header = rpc.read("eth_getBlockByNumber", [hex(next_block), False])
-        if int(header["number"], 16) != next_block:
-            raise ValueError("узел вернул другой блок")
-        print_row(read_position(rpc, header, pt, account), args.mode)
-        next_block += 1
+    for record in stream(rpc, pt, account, args.mode):
+        if isinstance(record, tuple):
+            print(*record, sep="\t", flush=True)
+        else:
+            print_row(record, args.mode)
 
 
 if __name__ == "__main__":
