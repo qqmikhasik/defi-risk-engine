@@ -44,6 +44,9 @@ struct Costs {
     UInt256 gas;           ///< Фактическая стоимость газа.
     UInt256 slippage;      ///< Потери от проскальзывания, уже учтённые в котировке.
 
+    /// @brief Суммирует расходы по составляющим в минимальных единицах USDC.
+    Costs operator+(const Costs& other) const;
+
     /// @brief Сравнивает расходы по каждой составляющей.
     bool operator==(const Costs&) const = default;
 };
@@ -113,6 +116,7 @@ struct QuoteResponse {
     std::optional<UInt256> amount_out;         ///< Результат крупнейшего пула или выкупа.
     std::optional<UInt256> oracle_amount_out;  ///< Оценка выхода по оракулу на том же блоке.
     bool pool_missing{false};                 ///< Пул отсутствует, допустим поиск скидки.
+    Costs included_costs{};                   ///< Расходы этой ноги, уже вычтенные из amount_out.
 };
 
 /// @brief Последняя пригодная котировка принятой ветви строго до запрошенного блока.
@@ -153,6 +157,7 @@ struct ExitQuote {
     UInt256 usdc_amount;                   ///< USDC после второго обмена.
     std::vector<QuoteFallback> fallbacks;  ///< Применённые допущения о скидке.
     std::optional<UInt256> pt_amount{};  ///< Выход в PT для покупки, usdc_amount содержит вход в USDC.
+    Costs included_costs{};              ///< Расходы обеих ног, уже учтённые в объёме выхода.
 };
 
 /// @brief Чистый остаток в минимальных единицах USDC. Дефицит имеет отрицательный знак.
