@@ -26,7 +26,8 @@ add_test(NAME Backtest.HistoricalMorphoCommandLine COMMAND ${Python3_EXECUTABLE}
 add_test(NAME ProtocolMorpho.TwapFromPublishedSwaps COMMAND ${Python3_EXECUTABLE} -B
     ${CMAKE_CURRENT_SOURCE_DIR}/protocol_replay_rates.py
     ${PROJECT_SOURCE_DIR}/bench/risk_model_pt_susde_31jul2025.csv
-    ${PROJECT_SOURCE_DIR}/data/protocol_morpho/oracle-v1.jsonl)
+    ${PROJECT_SOURCE_DIR}/data/protocol_morpho/oracle-v1.jsonl
+    ${PROJECT_SOURCE_DIR}/data/protocol_morpho/pendle-23030000-v1.json $<TARGET_FILE:protocol_probe>)
 add_test(NAME Backtest.OfflineSocketsDisabled COMMAND ${Python3_EXECUTABLE} -B
     ${CMAKE_CURRENT_SOURCE_DIR}/check_offline_cli.py $<TARGET_FILE:defi-risk-engine> ${PROJECT_SOURCE_DIR}/examples)
 add_test(NAME Network.SettingsAndRecommendations COMMAND ${Python3_EXECUTABLE} -B

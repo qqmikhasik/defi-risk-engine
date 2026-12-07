@@ -50,3 +50,18 @@ python3 tools/protocol_oracle_history.py --rpc https://eth-mainnet.public.blasta
   "${blocks[@]}" > /tmp/oracle-v1.jsonl
 sha256sum /tmp/oracle-v1.jsonl
 ```
+
+## Дополнение истории до блока 23 030 000
+
+В [наборе v1](pendle-23030000-v1.json) сохранены 71 Swap с предшествующим UpdateImpliedRate, хеши блоков и транзакций. История продолжает исходные 9226 сделок, использованные в К3. Для цены блока 23 030 000 интеграл по сделкам в окне 900 с даёт 192604263965735514876 WAD·с. Контракт и реализация на C++ вернули 999559214570248913000000. SHA-256 файла `0cee379a78b34866cdebb9d3453ab9f4075140897b97f2d4975ff1b4939e4123`.
+
+Два RPC независимо вернули одинаковую историю логов и хеши. Для второго набора логов цену по каноническому хешу предоставил отдельный архив состояния. Команды из корня репозитория в Linux:
+
+```sh
+python3 -B tools/check_pendle_23030000.py --repo . --probe build/tests/protocol_probe \
+  --rpc https://rpc.mevblocker.io --chunk 2000 \
+  --rpc https://eth.blockrazor.xyz --second-chunk 25 \
+  --second-price-rpc https://eth-mainnet.public.blastapi.io > build/pendle-23030000.json
+cmp build/pendle-23030000.json data/protocol_morpho/pendle-23030000-v1.json
+ctest --test-dir build -R ProtocolMorpho.TwapFromPublishedSwaps --output-on-failure
+```

@@ -1,0 +1,660 @@
+{
+  "market": "0x4339ffe2b7592dc783ed13cce310531ab366deac",
+  "first_block": 23028136,
+  "block": 23030000,
+  "block_hash": "0x288d83f907facae9c554bf52a3ece658e8a9f73576a60dd7ab31661e352270c4",
+  "baseline": {
+    "block": "23028135",
+    "swap_log_index": "243",
+    "rate_log_index": "242",
+    "timestamp": "1753832495",
+    "last_ln_implied_rate_wad": "187710096541298331",
+    "block_hash": "0xe59d6f16d5f5c8ed60115e1fed565583ef66c0dcc19dbcf0562d3ddb70824703"
+  },
+  "trades": [
+    {
+      "block": 23028392,
+      "block_hash": "0x9e29e63bf6eb31a0e1bbaf3c75c5a0e047a16237f57d6a4b38eb3fd1047de6e7",
+      "transaction_hash": "0xbe85d1987365b6db2c339d32d47e0486d5ef105b4b3d1b2efe4f2639edb5b7df",
+      "swap_log_index": 665,
+      "rate_log_index": 664,
+      "timestamp": 1753835615,
+      "last_ln_implied_rate_wad": "187710170767515588"
+    },
+    {
+      "block": 23028405,
+      "block_hash": "0xb1e00ac21744532ce76b4c52777fdf9825596ee5f7f6f5cf6d2d987d3f9dbb10",
+      "transaction_hash": "0xee99bf61a1ded59d53528d265863980c0a3d603713f14a5408ba171e83d1e40e",
+      "swap_log_index": 423,
+      "rate_log_index": 422,
+      "timestamp": 1753835771,
+      "last_ln_implied_rate_wad": "187751241278384270"
+    },
+    {
+      "block": 23028443,
+      "block_hash": "0x361670b56526bd892be9acea21760c4e8881496398a398858eb21d2059ab7c72",
+      "transaction_hash": "0xe5355efd0fda19f6aca4b5a0c85886f10d34cdd889666a5dd82449acc587e95e",
+      "swap_log_index": 358,
+      "rate_log_index": 357,
+      "timestamp": 1753836227,
+      "last_ln_implied_rate_wad": "187942906077862007"
+    },
+    {
+      "block": 23028465,
+      "block_hash": "0xa333a580fea5860c07aacba347d9df28429f779b3993e815ed275dd0b3269f9a",
+      "transaction_hash": "0xcf28265ed638ac5ab0c7bf24e7e2bf2d25a522d083d0027c7d60aad58d17d257",
+      "swap_log_index": 427,
+      "rate_log_index": 426,
+      "timestamp": 1753836491,
+      "last_ln_implied_rate_wad": "188154648222690370"
+    },
+    {
+      "block": 23028481,
+      "block_hash": "0xb7ae136bc35aeabb6d9ca16730f8da50c471074b0f2df4704a50aef712f1f4b0",
+      "transaction_hash": "0x4838c0ad153648306b66392ee99f2ac44a1c401be88527844b1d092e612a9ddc",
+      "swap_log_index": 468,
+      "rate_log_index": 467,
+      "timestamp": 1753836683,
+      "last_ln_implied_rate_wad": "188388716669985115"
+    },
+    {
+      "block": 23028496,
+      "block_hash": "0x2888c5c040943c5c5b76abd959c06a13c9a79ce940b9a1dd99d61e2b21c3b4b2",
+      "transaction_hash": "0x96e9c627a0e9209ed34e9be8011b1323939782bb736a9cea742fc4acfacc2402",
+      "swap_log_index": 437,
+      "rate_log_index": 436,
+      "timestamp": 1753836863,
+      "last_ln_implied_rate_wad": "188397010016504293"
+    },
+    {
+      "block": 23028500,
+      "block_hash": "0xad9d174b8dbb401d4a80a73c89a55ec296c94ff6799dc1f11a6b6077a59a5fe8",
+      "transaction_hash": "0x18bc3d706fbc8d6c2ed0b5a7fdd54ce82e9b56a706559a2b622b623e93078fb6",
+      "swap_log_index": 563,
+      "rate_log_index": 562,
+      "timestamp": 1753836911,
+      "last_ln_implied_rate_wad": "188399590158314201"
+    },
+    {
+      "block": 23028517,
+      "block_hash": "0x410ef038ed293f59089e7ef7740078314b2b6c5015492ac18fe2262d1d0eaac7",
+      "transaction_hash": "0x723b7f7dec1de5320784bae60d4e08a3858267cc24c6227dbe4bb95abf6f6faa",
+      "swap_log_index": 391,
+      "rate_log_index": 390,
+      "timestamp": 1753837115,
+      "last_ln_implied_rate_wad": "188402423850136737"
+    },
+    {
+      "block": 23028520,
+      "block_hash": "0xf2dab4ddb4792e09b998c5b293c229218aa7b9e4682b92b7a80d73d901b5d205",
+      "transaction_hash": "0x928747208ee84eda793b31648c30eb81d19a936994387f24ea3b9e424b5ed19a",
+      "swap_log_index": 567,
+      "rate_log_index": 560,
+      "timestamp": 1753837151,
+      "last_ln_implied_rate_wad": "187138019409989379"
+    },
+    {
+      "block": 23028541,
+      "block_hash": "0x963494efd5a9d573a31263400e5b997abd61cb5591cc1e2e65198820910c2a85",
+      "transaction_hash": "0x84fa706c61984092967a8865c4e5a2d9742e005b515a1b77674f7457e443e424",
+      "swap_log_index": 528,
+      "rate_log_index": 527,
+      "timestamp": 1753837415,
+      "last_ln_implied_rate_wad": "187141018044658183"
+    },
+    {
+      "block": 23028573,
+      "block_hash": "0xfa6b0ec8a410fa99ca9fdaf9d2c1ccf0abec2b01b1add8bfea8c431e5d1a54b1",
+      "transaction_hash": "0x7329ccb501c9ed54b09319494d7c59b07333282643d5311df60f66315fd88e46",
+      "swap_log_index": 481,
+      "rate_log_index": 480,
+      "timestamp": 1753837799,
+      "last_ln_implied_rate_wad": "187144311604104869"
+    },
+    {
+      "block": 23028583,
+      "block_hash": "0x0cc77602fc9a6e443201106f2ff0d19d1ae1a00616be22f058a05822cbbd3ae7",
+      "transaction_hash": "0x15d817e5ad531a950ce934685abb4f656fbc34b0b0c7a15f721ceed0df18da9c",
+      "swap_log_index": 77,
+      "rate_log_index": 76,
+      "timestamp": 1753837919,
+      "last_ln_implied_rate_wad": "187163998675670255"
+    },
+    {
+      "block": 23028588,
+      "block_hash": "0xe4e88247a51832680333accae0ede6f6540d5c7bbaac4613fd763b043ade9602",
+      "transaction_hash": "0xff3aa3ab2a3b93f359ae92f19092b6661a73ee2675222186857fb60f9557357d",
+      "swap_log_index": 311,
+      "rate_log_index": 310,
+      "timestamp": 1753837979,
+      "last_ln_implied_rate_wad": "187167618136031918"
+    },
+    {
+      "block": 23028604,
+      "block_hash": "0x03326d6fd6522be06170882d738b523ec0510c60d4996cc0c772ea0a5487ec52",
+      "transaction_hash": "0x660953ca2e6dd966bf5c9a2055fd4406ce5e6ba14ddbdffc551118b0d8d9fadd",
+      "swap_log_index": 328,
+      "rate_log_index": 327,
+      "timestamp": 1753838171,
+      "last_ln_implied_rate_wad": "187185348144064829"
+    },
+    {
+      "block": 23028622,
+      "block_hash": "0xe1f5ed9575f983658a03f180268d24664cdcfd1b78eace0a718f73ec0a9326d9",
+      "transaction_hash": "0xaa6a0d1ca05e446f1164d70f5d2fe5dd61126b4677f99733f801399aa01cdaf0",
+      "swap_log_index": 284,
+      "rate_log_index": 283,
+      "timestamp": 1753838387,
+      "last_ln_implied_rate_wad": "187454815941218561"
+    },
+    {
+      "block": 23028623,
+      "block_hash": "0xe785f778cdeb03c6dfe19bb9488d56825e49ffbbfbb0d80058f7056eaef8cc33",
+      "transaction_hash": "0xd23316208f245cfe0d35470f1dac24b5215ad7767e855114edeececa2adcfed6",
+      "swap_log_index": 34,
+      "rate_log_index": 33,
+      "timestamp": 1753838399,
+      "last_ln_implied_rate_wad": "187460166607931436"
+    },
+    {
+      "block": 23028659,
+      "block_hash": "0xa9458db0dc1061c63d992a12f3d5cb8fe989be148e8b36af5576d7cc5c550f6c",
+      "transaction_hash": "0xaed79b35dcbba538b58241a916580de68669b78b91d29bd3eab55d0710eb41f9",
+      "swap_log_index": 491,
+      "rate_log_index": 487,
+      "timestamp": 1753838831,
+      "last_ln_implied_rate_wad": "187467451562562899"
+    },
+    {
+      "block": 23028680,
+      "block_hash": "0x1e5bb761fe2863ba106f4c17f90744cb33ae7d0297d720aa20a91668f936b2de",
+      "transaction_hash": "0x1680a6d85d18011cec06dc4e9e05ddf0d71eb839aec173c66496343028e0a1aa",
+      "swap_log_index": 561,
+      "rate_log_index": 560,
+      "timestamp": 1753839083,
+      "last_ln_implied_rate_wad": "187546093284297851"
+    },
+    {
+      "block": 23028705,
+      "block_hash": "0x2669d02264bab775b71d572706127806f659c3033f3f684d2d1f80af5fe84711",
+      "transaction_hash": "0xb039f1597c6f7fa655e7ad876f30edaa3063c9047b87a1c3c11881daa19c6119",
+      "swap_log_index": 626,
+      "rate_log_index": 625,
+      "timestamp": 1753839395,
+      "last_ln_implied_rate_wad": "187552361496244919"
+    },
+    {
+      "block": 23028705,
+      "block_hash": "0x2669d02264bab775b71d572706127806f659c3033f3f684d2d1f80af5fe84711",
+      "transaction_hash": "0x27de4dfed6705859e376d956e774827c85d04ebc6dd796c2eef36b98a5c24b27",
+      "swap_log_index": 659,
+      "rate_log_index": 658,
+      "timestamp": 1753839395,
+      "last_ln_implied_rate_wad": "187552759877061310"
+    },
+    {
+      "block": 23028743,
+      "block_hash": "0x9c5a9c6640ab50517fd134c1886298091777aa1c4617854b1352b59998f6cf51",
+      "transaction_hash": "0x6e835db43d88127b87f39e577f31c433b22ca56a9da14460aac706a1cc2c95eb",
+      "swap_log_index": 363,
+      "rate_log_index": 362,
+      "timestamp": 1753839851,
+      "last_ln_implied_rate_wad": "187801260664845188"
+    },
+    {
+      "block": 23028762,
+      "block_hash": "0x97a256b801c06b993a20b2906704df7795a6ca1abb527ecfa340c5b1992475ac",
+      "transaction_hash": "0x86d6051db9f5345b209ebc884a5afd911f680caae2df22dd15d06a0ed5245474",
+      "swap_log_index": 69,
+      "rate_log_index": 68,
+      "timestamp": 1753840079,
+      "last_ln_implied_rate_wad": "187961497665623831"
+    },
+    {
+      "block": 23028782,
+      "block_hash": "0xcbbc84d755cf152eba56d04319fa828a2d6dff1ca04213c114882e07b1483e0f",
+      "transaction_hash": "0xcdcafa062ce3cd596403c52a6d3f20d05373987c97dac2626bfbf1960fc292ba",
+      "swap_log_index": 28,
+      "rate_log_index": 27,
+      "timestamp": 1753840331,
+      "last_ln_implied_rate_wad": "188138539087516460"
+    },
+    {
+      "block": 23028812,
+      "block_hash": "0x060ed13ef2388686be77c73105e3b786bb7b765beb3176c679c62ba97e135037",
+      "transaction_hash": "0xedb86e03c821b1de8f53ad9a6ec25d8fba940d4859278250e9930f2919ae5771",
+      "swap_log_index": 51,
+      "rate_log_index": 50,
+      "timestamp": 1753840691,
+      "last_ln_implied_rate_wad": "188334018509996298"
+    },
+    {
+      "block": 23028829,
+      "block_hash": "0xd791801e60f3cd95915116399e42776d744484de563ff504495fb25f86cfcd3e",
+      "transaction_hash": "0xee03f4f879c55e0d45f7ea3c5ab4d30f4a17110d769f6b9d77a86a8182c28dd0",
+      "swap_log_index": 401,
+      "rate_log_index": 394,
+      "timestamp": 1753840895,
+      "last_ln_implied_rate_wad": "188001295072458842"
+    },
+    {
+      "block": 23028832,
+      "block_hash": "0x3a91ccf0cc44fceb646c6e8dc5eec50a083de01f96c6a41595741f7ba99f6def",
+      "transaction_hash": "0x20b594de7a12cc62b0dbac78aefd9852bb7d7eb975be08005765c8087344563b",
+      "swap_log_index": 172,
+      "rate_log_index": 171,
+      "timestamp": 1753840931,
+      "last_ln_implied_rate_wad": "188006947200781272"
+    },
+    {
+      "block": 23028836,
+      "block_hash": "0x291b9785535bb38492a0687753a8e2dfd4a751f64cd84e33da5127b509b016e8",
+      "transaction_hash": "0xc8842951f9fd49ead940198fa3723abdbce030133c813c45e4c069c2e28c990a",
+      "swap_log_index": 342,
+      "rate_log_index": 341,
+      "timestamp": 1753840979,
+      "last_ln_implied_rate_wad": "188015663415274240"
+    },
+    {
+      "block": 23028862,
+      "block_hash": "0x4132d5327ec9a328bd4b097e3ccd1198a7732dd8c92bc0ac7dd594db4666dbf8",
+      "transaction_hash": "0xed3724011de8ae2e6e5ebeeaf7504c98203bd16f9803dbfea6c8eb8524941334",
+      "swap_log_index": 31,
+      "rate_log_index": 30,
+      "timestamp": 1753841291,
+      "last_ln_implied_rate_wad": "188229606227236543"
+    },
+    {
+      "block": 23028879,
+      "block_hash": "0x530db6ff80ac57c6791dbde9f90adddf2794edc0ff280d1b53cf729c9d7f6393",
+      "transaction_hash": "0x81ee56afc2c1d023ebcbecedea70d97896c2f3da8c37d489109001aa398114df",
+      "swap_log_index": 77,
+      "rate_log_index": 76,
+      "timestamp": 1753841495,
+      "last_ln_implied_rate_wad": "188466099047131599"
+    },
+    {
+      "block": 23028893,
+      "block_hash": "0x7c0860d37bea6cda8233f28d99e3cd72a12c4dd0ddb4e36cdbb1aa741124f20e",
+      "transaction_hash": "0x69540850fe4b180e3585b65f9bc15ab963d9832407d411abe149c6ef90d26d34",
+      "swap_log_index": 686,
+      "rate_log_index": 685,
+      "timestamp": 1753841663,
+      "last_ln_implied_rate_wad": "188507051988903011"
+    },
+    {
+      "block": 23028898,
+      "block_hash": "0x73011cf666ca32049cda40cc34e245a4cbcf401e99c536eeb6404c432a25bfc8",
+      "transaction_hash": "0x90dfbbbce43517f052f0228a72e7170168698c61b1309614550eb778204aa050",
+      "swap_log_index": 258,
+      "rate_log_index": 257,
+      "timestamp": 1753841723,
+      "last_ln_implied_rate_wad": "188768977686355889"
+    },
+    {
+      "block": 23028918,
+      "block_hash": "0x8a582faaa373577c1fed2f2697510c6bb92d4232aa250cfc47fbdba32a3eae4e",
+      "transaction_hash": "0x388d99b3bbcbff0c29311e89dd9d53ddd1cadd2d6688871def17a6bbaef94c6c",
+      "swap_log_index": 114,
+      "rate_log_index": 113,
+      "timestamp": 1753841963,
+      "last_ln_implied_rate_wad": "189058952762740490"
+    },
+    {
+      "block": 23028925,
+      "block_hash": "0x2547c2cad142af98657f3d0337753f711549790db3f828e7223e735b39bf2ce4",
+      "transaction_hash": "0x96efd74bce66f751bd84275334a4fc383f196207a3051e339c0ca84e292c4ae1",
+      "swap_log_index": 894,
+      "rate_log_index": 893,
+      "timestamp": 1753842047,
+      "last_ln_implied_rate_wad": "189102719399737764"
+    },
+    {
+      "block": 23028938,
+      "block_hash": "0x06d237d8a25ce98678d1cfb883beb953720a38a0dbd8aebbbe92865cb61a3435",
+      "transaction_hash": "0x6b3f8f1bdb9bae9295dfaed5c5b75c0bf931045994718f274d6453a74453bec2",
+      "swap_log_index": 90,
+      "rate_log_index": 89,
+      "timestamp": 1753842203,
+      "last_ln_implied_rate_wad": "189424446109304724"
+    },
+    {
+      "block": 23028951,
+      "block_hash": "0x69e351e302beb85c3f9d0dbc24cd662bfbf9aab93cbf456b453d405995ad6047",
+      "transaction_hash": "0x6a426ed5af2f4c4c690c657df81e1eb099dd283aad1275eed563e7a11f5db606",
+      "swap_log_index": 177,
+      "rate_log_index": 176,
+      "timestamp": 1753842359,
+      "last_ln_implied_rate_wad": "189606754195023980"
+    },
+    {
+      "block": 23028952,
+      "block_hash": "0xfa04e742d0de81c6dd639feffc9b7613d477d60380cb103e9be66251b983d86c",
+      "transaction_hash": "0xb1c4e781cd9583f9273a5e5b6def841f162351ea2ff30ca6bc610f5fc3c4da38",
+      "swap_log_index": 20,
+      "rate_log_index": 19,
+      "timestamp": 1753842371,
+      "last_ln_implied_rate_wad": "189610323462304965"
+    },
+    {
+      "block": 23028959,
+      "block_hash": "0xa7b874aa35b548d778112046e7f85be96f840325ee84e2a970738aa64bd607b7",
+      "transaction_hash": "0x24d6dcf299838480d94881addc67c7bd270d5d7cecaf5db63c85fa8fd095169b",
+      "swap_log_index": 733,
+      "rate_log_index": 732,
+      "timestamp": 1753842455,
+      "last_ln_implied_rate_wad": "189654816795893280"
+    },
+    {
+      "block": 23028966,
+      "block_hash": "0xb8a1879f51e890e72bb6638cf642f5be526cf4f92a018d6ac8c3bcf43348bb14",
+      "transaction_hash": "0xfef8ec40800db5ff795d487ba25e2efaef404e58dcd857f4fe2c20f808288450",
+      "swap_log_index": 60,
+      "rate_log_index": 59,
+      "timestamp": 1753842539,
+      "last_ln_implied_rate_wad": "189658741586563448"
+    },
+    {
+      "block": 23028969,
+      "block_hash": "0x9be5ce7a4688348cc693d8e8c06f1429108bcad6523a6f9ebe509c8dfffd6cdb",
+      "transaction_hash": "0x0c461f282952cacea70afe29f169752249ae386a51bb6b2d065ef79b043abfc7",
+      "swap_log_index": 204,
+      "rate_log_index": 203,
+      "timestamp": 1753842575,
+      "last_ln_implied_rate_wad": "189658692838761279"
+    },
+    {
+      "block": 23028974,
+      "block_hash": "0x41d20a1bb1ca6a585ea2be70b1f5f37e32501ac420c47b79e8843cc4b6d3677f",
+      "transaction_hash": "0x0b9130c760eb000cb678dcf51242953f5275a82dadf4a109d1d4407090f6d3cd",
+      "swap_log_index": 99,
+      "rate_log_index": 98,
+      "timestamp": 1753842635,
+      "last_ln_implied_rate_wad": "189663780898613305"
+    },
+    {
+      "block": 23028981,
+      "block_hash": "0x2b210ea5e02ab777fa859dc01a40c218751e11adf17eb6348b44d9c9b254ae47",
+      "transaction_hash": "0xd0ea00e4bed6b326e58121dafa907297236fe6bb2cc8806ad2b4a6a4381684cc",
+      "swap_log_index": 24,
+      "rate_log_index": 23,
+      "timestamp": 1753842719,
+      "last_ln_implied_rate_wad": "189668091641836661"
+    },
+    {
+      "block": 23028996,
+      "block_hash": "0xfcde0bb4d6c2e5db1fc2fa40aa5743f20bbcfd8fcf22f1f0ff8a513a80845e53",
+      "transaction_hash": "0x34cd187b56ca494853ab8de02b84c77f703ead42453b6498a8c727fd6a797bf9",
+      "swap_log_index": 80,
+      "rate_log_index": 79,
+      "timestamp": 1753842899,
+      "last_ln_implied_rate_wad": "189672824366474628"
+    },
+    {
+      "block": 23029004,
+      "block_hash": "0xe425db3a39b75ef8b4f74afaab9cd9af00bd09877a4bcb4f8c0708e4ce1e1a82",
+      "transaction_hash": "0x4e055e7f7fa8d4fc30256309dc4b90f7332eb5e20c54f09287f3e883f9fdae30",
+      "swap_log_index": 297,
+      "rate_log_index": 296,
+      "timestamp": 1753842995,
+      "last_ln_implied_rate_wad": "189717401221991726"
+    },
+    {
+      "block": 23029012,
+      "block_hash": "0xa70b6f8490d09ddb76a38e658a9fb3b5bbf75e8c22fc7c24ff32c71bccb456b9",
+      "transaction_hash": "0x04e0f6cc08bf7f73e0661e9c57407e3a43c0d61747fd6c8f39cdd42c84e7d443",
+      "swap_log_index": 70,
+      "rate_log_index": 69,
+      "timestamp": 1753843091,
+      "last_ln_implied_rate_wad": "189722605462214979"
+    },
+    {
+      "block": 23029032,
+      "block_hash": "0xbaaf73d07ca17a08df98fe24b335e60a5db4ababfcd8417028fdf0bdb4cc9af1",
+      "transaction_hash": "0x19da3b869c189de171ad872defd39a05eec6e17aad34fb636fa39147e38957c8",
+      "swap_log_index": 164,
+      "rate_log_index": 163,
+      "timestamp": 1753843343,
+      "last_ln_implied_rate_wad": "189726961880841049"
+    },
+    {
+      "block": 23029064,
+      "block_hash": "0x190190dcf9aa3fadedbc2b337f0801972d8962ed3eccee6dc91d5c60473580ea",
+      "transaction_hash": "0x2a03d31ce1c0c59e820168768d99ffa0a9046a426ab1e274216c7c06cf6eb3ef",
+      "swap_log_index": 237,
+      "rate_log_index": 236,
+      "timestamp": 1753843727,
+      "last_ln_implied_rate_wad": "189736299315278704"
+    },
+    {
+      "block": 23029079,
+      "block_hash": "0x222b221b7ed322d095509c76011ddfe4f49ff0ce892a4f65576e2852ee1d3692",
+      "transaction_hash": "0x73a4944441128c27f47b96c8672a0bf83132e388fdda1c9793fa9be58011acf4",
+      "swap_log_index": 174,
+      "rate_log_index": 173,
+      "timestamp": 1753843907,
+      "last_ln_implied_rate_wad": "189746545035668096"
+    },
+    {
+      "block": 23029089,
+      "block_hash": "0xc3f589538c8b241f34ce5d93da30b83ff38df58f41d00149c1b8e9be99b12c29",
+      "transaction_hash": "0x7d5a6d31ef5bb00717cd4f161d677405575f897bdf227e3561128b7c6a421e6c",
+      "swap_log_index": 36,
+      "rate_log_index": 35,
+      "timestamp": 1753844027,
+      "last_ln_implied_rate_wad": "189751530603486190"
+    },
+    {
+      "block": 23029107,
+      "block_hash": "0x653d28d1e3ccf9bbe7706a5e15ceafa8269894b9ba2d7c7e68c2acb8a8bc80cd",
+      "transaction_hash": "0x1c192d3b462743ab3198aa0c060c4a7a530962357f897b742b3f00b21b397945",
+      "swap_log_index": 189,
+      "rate_log_index": 188,
+      "timestamp": 1753844243,
+      "last_ln_implied_rate_wad": "189765678054331949"
+    },
+    {
+      "block": 23029119,
+      "block_hash": "0xea27793a52b4e7d79bc5a17f98c6141ba38e319e72563a48d9190ea8868ad79c",
+      "transaction_hash": "0xdbfa3a11a19788d833f7b22bc8163876bf015d557e0ccaccfb08874db1a1d73d",
+      "swap_log_index": 117,
+      "rate_log_index": 116,
+      "timestamp": 1753844387,
+      "last_ln_implied_rate_wad": "189774272782953006"
+    },
+    {
+      "block": 23029193,
+      "block_hash": "0x21e8de4e7b3df7376a071b912dff95646e77a66d3fdb5d2d67659285be10f3b6",
+      "transaction_hash": "0x46699886537987df6a597ed780de6cad2ab11e150a428b938146d45d54d8542d",
+      "swap_log_index": 384,
+      "rate_log_index": 383,
+      "timestamp": 1753845287,
+      "last_ln_implied_rate_wad": "189823247725854252"
+    },
+    {
+      "block": 23029298,
+      "block_hash": "0x002330e1944d60c5cb0f977f860419a0f622ebd95a3a1d5a7b97425ef25a757b",
+      "transaction_hash": "0x45c4bc9c38f9825701a64e3c336374b41f4123f297189b4f8034082881b2b4bb",
+      "swap_log_index": 16,
+      "rate_log_index": 15,
+      "timestamp": 1753846583,
+      "last_ln_implied_rate_wad": "189826817479536470"
+    },
+    {
+      "block": 23029301,
+      "block_hash": "0xdab66765e198b0bdabff78dccfdcca11d21de2ea8b141f52b8b4815f14d4da22",
+      "transaction_hash": "0x949b1c67fb16fadc3c922dadebecd9dc3b358336e8ca47707bbcd48cfdccb4d4",
+      "swap_log_index": 317,
+      "rate_log_index": 316,
+      "timestamp": 1753846619,
+      "last_ln_implied_rate_wad": "189858593119063520"
+    },
+    {
+      "block": 23029322,
+      "block_hash": "0x2dd07c42737d62d40681abbbf9f3e5af161d885995a9bedab2141b22f5501e0f",
+      "transaction_hash": "0xc0450cfd199ac258f406deb9f67186279633aa128206d70eac9ee99b6a36cc64",
+      "swap_log_index": 458,
+      "rate_log_index": 457,
+      "timestamp": 1753846871,
+      "last_ln_implied_rate_wad": "189901284803079710"
+    },
+    {
+      "block": 23029356,
+      "block_hash": "0xa81cf9d626ff26664540a7bc4804d0a746e9f9300c50545b2333ff5e7fd80e4d",
+      "transaction_hash": "0x2947abea5ee06a665a5e517ad82283218d481131ad57274d204bec2867b63540",
+      "swap_log_index": 12,
+      "rate_log_index": 11,
+      "timestamp": 1753847291,
+      "last_ln_implied_rate_wad": "189902458309886365"
+    },
+    {
+      "block": 23029449,
+      "block_hash": "0xfca63d940b0e86f27a2f14681ed28b0535cc0859110600bb3e29fc8a4c763abe",
+      "transaction_hash": "0x20b57c43900fda31327b29d1c551eb5ab134084eba624a58a51f0f3c5cd204d4",
+      "swap_log_index": 34,
+      "rate_log_index": 33,
+      "timestamp": 1753848407,
+      "last_ln_implied_rate_wad": "189925867204966067"
+    },
+    {
+      "block": 23029586,
+      "block_hash": "0x81d1d1df9b7f9670e6c994f152de6d13446a34edad3e0cdde9487120bd3da5a8",
+      "transaction_hash": "0xc08e72e829768414227f4b6fcd118429a13a751d6b79b4d532071e212d8b39a5",
+      "swap_log_index": 321,
+      "rate_log_index": 320,
+      "timestamp": 1753850051,
+      "last_ln_implied_rate_wad": "190059447913963208"
+    },
+    {
+      "block": 23029598,
+      "block_hash": "0x364cdf25ad7f6da4647920accada13f6901cca420fd9cc10e6e2ab66af79c451",
+      "transaction_hash": "0x620f69f4df30d8f707e684c8776d2950aa8e6ca5f97f8a1504f5fd0fcbd71d42",
+      "swap_log_index": 239,
+      "rate_log_index": 238,
+      "timestamp": 1753850195,
+      "last_ln_implied_rate_wad": "190081643432740960"
+    },
+    {
+      "block": 23029608,
+      "block_hash": "0x32693479110164415e3891dae777ade47c4e200e550c2318fa796bda0d544bb0",
+      "transaction_hash": "0x116a881e3652834454c3580378f5f8edacc06bd6d57035be61b55745191684ea",
+      "swap_log_index": 71,
+      "rate_log_index": 70,
+      "timestamp": 1753850315,
+      "last_ln_implied_rate_wad": "190081686407328597"
+    },
+    {
+      "block": 23029613,
+      "block_hash": "0xabaec42a4c00fd8be36170d41e3cb43f4ab13561846668fabe0d65b2ff92b610",
+      "transaction_hash": "0x1d7cf5093f13a1d685bfc16035ac80db8e0c4397583851903e22bf28ab79d75f",
+      "swap_log_index": 526,
+      "rate_log_index": 525,
+      "timestamp": 1753850375,
+      "last_ln_implied_rate_wad": "190110567720295490"
+    },
+    {
+      "block": 23029623,
+      "block_hash": "0xafcd1b5f470f3ef8820f96ec1862e033641d6e08b16f7425dccd3310839f0509",
+      "transaction_hash": "0xcbbc8c1f29c942cc7a5f49e011181c2e4b0cfda6adfb08ca0b425d2fd9e4afed",
+      "swap_log_index": 487,
+      "rate_log_index": 486,
+      "timestamp": 1753850495,
+      "last_ln_implied_rate_wad": "190145043218597966"
+    },
+    {
+      "block": 23029630,
+      "block_hash": "0x41446b37ed0b20b87589c9b0d3c72334c608304908755b11976d5762baa7047b",
+      "transaction_hash": "0x4c813fb195fb5fef6c754366837b33479a0ddbc6e7df8c17a664da3b2edec75a",
+      "swap_log_index": 305,
+      "rate_log_index": 304,
+      "timestamp": 1753850579,
+      "last_ln_implied_rate_wad": "190307551339107394"
+    },
+    {
+      "block": 23029645,
+      "block_hash": "0x0c1ff70bde2fa1dee5da6598a974ee248515a2d13d0ef4117d94314a4e405b70",
+      "transaction_hash": "0xb70cd12c0660611ff3119a73096665fadf0681fdd1f392d3e59711799abd183e",
+      "swap_log_index": 416,
+      "rate_log_index": 415,
+      "timestamp": 1753850771,
+      "last_ln_implied_rate_wad": "190348980981828888"
+    },
+    {
+      "block": 23029662,
+      "block_hash": "0x00224840bf0a2f8c9be8f141e45552d94d6833774ff4ca156d290dcba7fdbd0a",
+      "transaction_hash": "0x85c67c59c06bdc029d727ca6ddca71880eb833a65f991380adc86505b2b485ba",
+      "swap_log_index": 271,
+      "rate_log_index": 270,
+      "timestamp": 1753850975,
+      "last_ln_implied_rate_wad": "190348513443911309"
+    },
+    {
+      "block": 23029663,
+      "block_hash": "0x42abc8f130490d38d03ddbc19a981e40dc73a1dd1c8c0a566c21d9a38525a3bd",
+      "transaction_hash": "0xe1d443e4ec2afacb750595784b2b2f95e142a0e24e068bb8c226288478c167a4",
+      "swap_log_index": 423,
+      "rate_log_index": 422,
+      "timestamp": 1753850987,
+      "last_ln_implied_rate_wad": "190351889044789415"
+    },
+    {
+      "block": 23029745,
+      "block_hash": "0xb72afec278e9ffb79039026b0c119c87f4955ed38037954230ee9b516ffac2c6",
+      "transaction_hash": "0x654e3d7366b6b970e491b05c2251e2bc42bb01162c64b8d47697aef0f5fe6813",
+      "swap_log_index": 24,
+      "rate_log_index": 23,
+      "timestamp": 1753851971,
+      "last_ln_implied_rate_wad": "193915332602722690"
+    },
+    {
+      "block": 23029758,
+      "block_hash": "0xe5f3c2630c30806ff5812d34fa6657671871a68d1e1c341d19d8fb4734e74e92",
+      "transaction_hash": "0x866dc90c6468894ef5a1e910312d2f9bcc0b4386b00c4de7fad2fdcbd38de6da",
+      "swap_log_index": 537,
+      "rate_log_index": 533,
+      "timestamp": 1753852127,
+      "last_ln_implied_rate_wad": "209876844610261442"
+    },
+    {
+      "block": 23029827,
+      "block_hash": "0xf058d25bf17957314589ea2020b66e94ead25a34f51f39711f80930a4be5213b",
+      "transaction_hash": "0x13b207d4344d9526503c9e9a9deacfd6bed3dd3596ced03ce5164755d168c3a3",
+      "swap_log_index": 102,
+      "rate_log_index": 101,
+      "timestamp": 1753852955,
+      "last_ln_implied_rate_wad": "209999341487433357"
+    },
+    {
+      "block": 23029836,
+      "block_hash": "0x36638471f976eb8976ef23d8bb737b4fafe2c859f2b438c6038f8dce589ea8cd",
+      "transaction_hash": "0x9face1d681b5494408a22cb0d0a8c688620e52fe2337258174538183d4d96577",
+      "swap_log_index": 108,
+      "rate_log_index": 107,
+      "timestamp": 1753853063,
+      "last_ln_implied_rate_wad": "210332570154641457"
+    },
+    {
+      "block": 23029843,
+      "block_hash": "0x9785fadd90a67e72d832a42ce7c97cbf8098cbdbd49ade05af1f748264bdb8fb",
+      "transaction_hash": "0x5559935ff250f4de9ad96eec94b7f27588f07c8d1959c168cc2b87a2c70ecded",
+      "swap_log_index": 244,
+      "rate_log_index": 243,
+      "timestamp": 1753853147,
+      "last_ln_implied_rate_wad": "214004577932485083"
+    },
+    {
+      "block": 23029996,
+      "block_hash": "0xd11b64a626c831fce46a8bd0d0b4020c02ecf6a11c821007b9a9d46373ef5888",
+      "transaction_hash": "0xc33ee28a8550f0fddf0f16abeade6f91c33f243b40ff7960a07b6d832ec99156",
+      "swap_log_index": 368,
+      "rate_log_index": 367,
+      "timestamp": 1753854983,
+      "last_ln_implied_rate_wad": "214007574317879670"
+    }
+  ],
+  "update_and_swap_logs": 153,
+  "interval_seconds": 900,
+  "integral_wad_seconds": "192604263965735514876",
+  "reconstructed_price": "999559214570248913000000",
+  "contract_price": "999559214570248913000000"
+}

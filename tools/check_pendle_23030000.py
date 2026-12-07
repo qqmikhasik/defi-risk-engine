@@ -12,6 +12,8 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import time
+from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
 
@@ -19,8 +21,8 @@ MARKET = "0x4339ffe2b7592dc783ed13cce310531ab366deac"
 ORACLE = "0x1376913337cec523b4ddead8a60edb1fa43ff1e3"
 SWAP = "0x829000a5bc6a12d46e30cdcecd7c56b1efd88f6d7d059da6734a04f3764557c4"
 UPDATE = "0x5c0e21d57bb4cf91d8fe238d6f92e2685a695371b19209afcce6217b478f83e1"
-START = 23028226
-START_HASH = "0xac33f4ec2fab992b8fba920f1b1e0d2c2af039a4b2f43fb8a2c505329bec5033"
+START = 23028135
+START_HASH = "0xe59d6f16d5f5c8ed60115e1fed565583ef66c0dcc19dbcf0562d3ddb70824703"
 END = 23030000
 END_HASH = "0x288d83f907facae9c554bf52a3ece658e8a9f73576a60dd7ab31661e352270c4"
 CSV_HASH = "6ee50677f4f411592ca91644638150130d3e54bd3aa03c554a21f4594853b59d"
@@ -38,7 +40,7 @@ def verified_text(path, digest):
     return raw.decode("utf-8")
 
 
-def read_chain(node, chunk):
+def read_chain(node, chunk, price_node=None):
     def header(number):
         block = node.read("eth_getBlockByNumber", [hex(number), False])
         check(int(block["number"], 16) == number, "Неверная высота заголовка")
@@ -48,7 +50,7 @@ def read_chain(node, chunk):
     check(header(START)[0] == START_HASH and header(END)[0] == END_HASH,
           "Диапазон не соответствует закреплённой цепочке")
     result = []
-    headers = {}
+    range_logs = []
     seen = set()
     for first in range(START + 1, END + 1, chunk):
         last = min(END, first + chunk - 1)
@@ -57,27 +59,37 @@ def read_chain(node, chunk):
             "topics": [[SWAP, UPDATE]],
         }])
         check(isinstance(logs, list), "Нет списка логов")
-        for log in logs:
-            number = int(log["blockNumber"], 16)
-            index = int(log["logIndex"], 16)
-            topic = log["topics"][0].lower()
-            check(first <= number <= last and (number, index) not in seen, "Лог вне окна или дубль")
-            check(not log.get("removed", False) and log["address"].lower() == MARKET
-                  and topic in (UPDATE, SWAP), "Лог не соответствует фильтру")
-            if number not in headers:
-                headers[number] = header(number)
-            block_hash, timestamp = headers[number]
-            check(block_hash == log["blockHash"].lower(), "Хеш события отличается от заголовка")
-            rate = None
-            if topic == UPDATE:
-                check(len(log["topics"]) == 2 and int(log["topics"][1], 16) == timestamp
-                      and len(log["data"]) == 66, "Неверная ABI-запись ставки")
-                rate = int(log["data"], 16)
-            else:
-                check(len(log["topics"]) == 3 and len(log["data"]) == 258, "Неверная ABI-запись Swap")
-            seen.add((number, index))
-            result.append((number, index, block_hash, log["transactionHash"].lower(), timestamp, topic, rate))
-    price = node.read("eth_call", [{"to": ORACLE, "data": "0xa035b1fe"},
+        check(all(first <= int(log["blockNumber"], 16) <= last for log in logs), "Лог вне окна")
+        range_logs.extend(logs)
+    heights = sorted({int(log["blockNumber"], 16) for log in range_logs})
+    headers = {}
+    for i in range(0, len(heights), 6):
+        group = heights[i:i + 6]
+        replies = node.batch([("eth_getBlockByNumber", [hex(n), False]) for n in group])
+        for n, reply in zip(group, replies, strict=True):
+            check(int(reply["number"], 16) == n, "Неверная высота заголовка")
+            headers[n] = reply["hash"].lower(), int(reply["timestamp"], 16)
+    for log in range_logs:
+        number = int(log["blockNumber"], 16)
+        index = int(log["logIndex"], 16)
+        topic = log["topics"][0].lower()
+        check((number, index) not in seen, "Лог вне окна или дубль")
+        check(not log.get("removed", False) and log["address"].lower() == MARKET
+              and topic in (UPDATE, SWAP), "Лог не соответствует фильтру")
+        block_hash, timestamp = headers[number]
+        check(block_hash == log["blockHash"].lower(), "Хеш события отличается от заголовка")
+        rate = None
+        if topic == UPDATE:
+            check(len(log["topics"]) == 2 and int(log["topics"][1], 16) == timestamp
+                  and len(log["data"]) == 66, "Неверная ABI-запись ставки")
+            rate = int(log["data"], 16)
+        else:
+            check(len(log["topics"]) == 3 and len(log["data"]) == 258, "Неверная ABI-запись Swap")
+        seen.add((number, index))
+        result.append((number, index, block_hash, log["transactionHash"].lower(), timestamp, topic, rate))
+    price_node = price_node or node
+    check(int(price_node.read("eth_chainId", []), 16) == 1, "Неверная сеть для цены")
+    price = price_node.read("eth_call", [{"to": ORACLE, "data": "0xa035b1fe"},
                                     {"blockHash": END_HASH, "requireCanonical": True}])
     check(len(price) == 66 and header(END)[0] == END_HASH, "Неверный ответ price() или смена ветви")
     return sorted(result), int(price, 16)
@@ -116,11 +128,17 @@ def main():
     parser.add_argument("--repo", type=Path, required=True)
     parser.add_argument("--probe", type=Path, required=True)
     parser.add_argument("--rpc", action="append", required=True)
-    parser.add_argument("--chunk", type=int, default=250)
+    parser.add_argument("--chunk", type=int, default=90)
+    parser.add_argument("--second-chunk", type=int, help="Размер окна для второго архива")
+    parser.add_argument("--second-price-rpc", help="Архив состояния для второго источника логов")
     args = parser.parse_args()
     if (len(args.rpc) != 2 or len({urlsplit(url).hostname for url in args.rpc}) != 2
-            or not all(urlsplit(url).scheme == "https" for url in args.rpc) or args.chunk < 1):
+            or not all(urlsplit(url).scheme == "https" for url in args.rpc) or args.chunk < 1
+            or (args.second_chunk is not None and args.second_chunk < 1)):
         parser.error("Нужны два разных HTTPS-узла и положительный размер окна")
+    if args.second_price_rpc and (urlsplit(args.second_price_rpc).scheme != "https" or
+            urlsplit(args.second_price_rpc).hostname == urlsplit(args.rpc[0]).hostname):
+        parser.error("Вторая цена должна быть получена с независимого HTTPS-архива")
     sys.path.insert(0, str(args.repo.resolve() / "tools"))
     from protocol_snapshot import Rpc
 
@@ -130,9 +148,28 @@ def main():
     target, = [row for row in map(json.loads, oracle_text.splitlines()) if row["block_number"] == END]
     start = target["timestamp"] - target["twap_seconds"]
     check(target["block_hash"] == END_HASH and target["twap_seconds"] == 900
-          and int(baseline["block"]) <= START and int(baseline["timestamp"]) <= start, "Исходные данные")
-    first = read_chain(Rpc(args.rpc[0]), args.chunk)
-    check(first == read_chain(Rpc(args.rpc[1]), args.chunk), "Два архива разошлись по событиям или цене")
+          and int(baseline["block"]) == START and baseline["block_hash"] == START_HASH
+          and int(baseline["timestamp"]) <= start, "Исходные данные")
+    class ArchiveRpc(Rpc):
+        """Повторяет идемпотентное архивное чтение при временном ограничении узла."""
+
+        def request(self, payload):
+            for attempt in range(6):
+                try:
+                    return super().request(payload)
+                except HTTPError as error:
+                    if error.code not in (429, 502, 503, 504) or attempt == 5:
+                        raise
+                    delay = error.headers.get("Retry-After", "")
+                    time.sleep(max(1, min(60, int(delay))) if delay.isdecimal() else 2 ** attempt)
+                except (TimeoutError, ConnectionError):
+                    if attempt == 5:
+                        raise
+                    time.sleep(2 ** attempt)
+
+    first = read_chain(ArchiveRpc(args.rpc[0]), args.chunk)
+    price_node = ArchiveRpc(args.second_price_rpc) if args.second_price_rpc else None
+    check(first == read_chain(ArchiveRpc(args.rpc[1]), args.second_chunk or args.chunk, price_node), "Два архива разошлись по событиям или цене")
     logs, network_price = first
     trades = swap_rates(logs)
     integral = integrate(int(baseline["last_ln_implied_rate_wad"]), trades, start, target["timestamp"])
