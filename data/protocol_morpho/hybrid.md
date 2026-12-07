@@ -24,3 +24,14 @@ python3 tools/protocol_snapshot.py --rpc "$RPC_URL" \
   --account 0x0000000000000000000000000000000000000000 \
   --block 25400000 --block 26500000
 ```
+
+## Котировки обеих ног на блоке 25 400 000
+
+На хеше `0xb4d6d97281983161d8a70a98640a697504c91c0e749cfc7deac4af7b9c3ee4dc` независимые RPC MEV Blocker и SolidRPC вернули одинаковые исходные ответы. Pendle `readTokens()` подтвердил PT, SY и YT. У PT и USDC по 6 знаков, у reUSD 18. Пул Curve StableSwap NG `0xf74c91b36c26543a0aa820bef407a577e5498bf0` найден в реестре Curve. Его `coins(0)` и `coins(1)` на выбранном блоке подтвердили reUSD и USDC. [Рынок Pendle](https://app.pendle.finance/trade/pools/0x13285bcbc27f92b47b4edb99d744c07b48c977c0/zap/in?chain=ethereum) · [Реестр Curve](https://api.curve.finance/v1/getPools/ethereum/factory-stable-ng)
+
+| Направление | Вход | Результат первой ноги | Результат второй ноги |
+|---|---:|---:|---:|
+| Продажа PT | 1 PT | 0,882355162707068325 reUSD | 0,957579 USDC |
+| Покупка PT | 1 USDC | 0,921258686901424343 reUSD | 1,042202 PT |
+
+Проверка воспроизводит два вызова Pendle RouterStatic и два вызова Curve `get_dy` на том же блоке. Для статуса полноценного paper по Ojo остаются выбор лидирующей площадки reUSD/USDC по согласованному правилу, комиссия и проскальзывание, источник цены reUSD для скидки, отдельный газовый бюджет и проверка его хронологии. Четыре адреса учебного реестра sUSDe/USDC относятся к другой паре. [Исходные ответы](ojo-route-25400000.json) · [Исполняемая проверка](../../tests/check_ojo_route.py)

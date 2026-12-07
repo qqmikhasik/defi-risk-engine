@@ -279,6 +279,7 @@ struct Snapshot {
     std::optional<HybridOracleSnapshot> hybrid;
     std::uint64_t hybrid_discount_wad{};
     std::string meta_component;
+    std::optional<UInt256> opening_liquidity;
 
     bool uses_twap() const {
         return oracle_type == "pendle_pt_to_asset_twap" || oracle_type == "ojo_pt_feed" ||
@@ -463,7 +464,12 @@ public:
                 init.push_back(url);
             }
         }
-        const auto response = wire_.request(init);
+        auto response = wire_.request(init);
+        std::optional<UInt256> opening_liquidity;
+        if (response.size() > 2 && response[response.size() - 2] == "morpho-gas-22516665-v1") {
+            opening_liquidity = UInt256(response.back());
+            response.resize(response.size() - 2);
+        }
         if ((response.size() != 41 && response.size() != 48 && response.size() != 50 &&
              response.size() != 52 && response.size() != 53 && response.size() != 56) ||
             response[0] != "EVENT" || response[1] != "start") {
@@ -471,6 +477,7 @@ public:
         }
         start = block(response, 2);
         auto initial = snapshot_at(response, start);
+        initial.opening_liquidity = opening_liquidity;
         std::string selected_market = settings.market;
         for (char& character : selected_market) {
             if (character >= 'A' && character <= 'F') {
@@ -713,6 +720,9 @@ int run_market(const RunSettings& settings, bool replay) {
         position.borrow_shares = morpho_borrow_shares_up(position.debt, index.total_assets,
                                                         index.total_shares);
         position.debt = morpho_debt_assets(index, *position.borrow_shares);
+        if (initial.opening_liquidity && position.debt > *initial.opening_liquidity) {
+            throw std::invalid_argument("Запрошенный долг превышает доступную ликвидность рынка Morpho");
+        }
     }
 
     JournalContext context;
@@ -726,6 +736,7 @@ int run_market(const RunSettings& settings, bool replay) {
     context.dataset_version = source.version;
     context.dataset_sha256 = source.digest;
     context.opening_costs = opening_costs;
+    context.initial_morpho_liquidity = initial.opening_liquidity;
     context.initial_position = position;
     context.initial_oracle_value_of_collateral = collateral_value(position.collateral, initial.oracle);
     source.accept();

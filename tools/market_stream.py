@@ -100,7 +100,8 @@ def indexed_rate_events(market, first, last):
 class BlockStream:
     """Принимает блок целиком после чтения привязанных к хешу логов и снимка."""
 
-    def __init__(self, nodes, market, account, read_snapshot=snapshot, index_has_rates=indexed_rate_events, checkpoint=None):
+    def __init__(self, nodes, market, account, read_snapshot=snapshot, index_has_rates=indexed_rate_events, checkpoint=None, paper_economics=False):
+        self.paper_economics = paper_economics
         self.nodes = nodes
         self.market = hex_input(market, 32)
         self.account = hex_input(account, 20)
@@ -176,9 +177,6 @@ class BlockStream:
             except RPC_ERRORS:
                 # Не подменяем отсутствующий MarketState ценой или старой ставкой.
                 pass
-            if "twap_cumulative_now" in result:
-                # Составные оракулы уже прочитали наблюдения именно своего рынка.
-                return result
         if self.read_snapshot is snapshot and result.get("oracle_type") == "pendle_pt_to_asset_twap":
             try:
                 from protocol_oracle_history import observations
@@ -197,6 +195,13 @@ class BlockStream:
             except (ImportError, *RPC_ERRORS):
                 # Фактические балансы и price() остаются доступны независимо от формулы.
                 pass
+        if self.paper_economics and "twap_cumulative_now" in result:
+            from morpho_twap_execution import SY_TOKENS, execution_inputs
+            if result.get("pendle_market") in SY_TOKENS:
+                try:
+                    result.update(execution_inputs(node, result))
+                except RPC_ERRORS:
+                    pass
         return result
 
     def implied_rates(self, block_hash, seconds):
@@ -403,7 +408,8 @@ class BlockStream:
                 base_price = None
             pt_price = Fraction(int(observation["oracle_price"]), 10**36)
             quote = quote_with_oracle(node, block_hash, observation["pendle_market"], leg, amount,
-                                      pt_usdc=pt_price, base_usdc=base_price)
+                                      pt_usdc=pt_price, base_usdc=base_price,
+                                      include_costs=observation.get("morpho_gas_sample"))
         except (ImportError, *RPC_ERRORS):
             return [MISSING, MISSING, "0"]
         result = [field(quote.get("amount_out")), field(quote.get("oracle_amount_out")),
@@ -595,7 +601,9 @@ def wire_event(event):
                "primary" if snapshot["meta_active"] == snapshot["meta_primary"] else "backup"]
               if snapshot.get("oracle_type") == "meta_pendle_twap" else []),
             *([field(snapshot.get(key)) for key in HYBRID_FIELDS]
-              if snapshot.get("oracle_type") == "ojo_pt_feed" else [])]
+              if snapshot.get("oracle_type") == "ojo_pt_feed" else []),
+            *(["morpho-gas-22516665-v1", snapshot["available_borrow_assets"]]
+              if event.kind == "start" and snapshot.get("morpho_gas_sample") else [])]
 
 
 def records_from_stdin():
@@ -615,7 +623,7 @@ def reply_to_stdout(words):
 def ethereum_stream(request, checkpoint=None):
     nodes = [ReadOnlyRpc(url) for url in request[4:]]
     return BlockStream(nodes, request[2], request[3] if request[1] == "live" else ZERO,
-                       checkpoint=checkpoint)
+                       checkpoint=checkpoint, paper_economics=request[1] == "paper-trading")
 
 
 def serve_live(options, *, open_stream=ethereum_stream, source=None):

@@ -108,6 +108,26 @@ def embedded_costs(rpc, block_hash, market, direction, amount, output, sy_fee):
     if direction == "redeem_pt":
         return 0, 0
     pool, reserves = stable_pool(rpc, block_hash)
+    if pool == BALANCER:
+        # Обмен одной единицы содержит собственную комиссию. Разница удельных net-цен
+        # измеряет дополнительное влияние объёма, а ставка пула задаёт комиссию отдельно.
+        fee_rate, = call_at(rpc, block_hash, BALANCER, "55c67628", [], 1)
+        unit, wad = 10**6, 10**18
+        def reference(leg, volume):
+            return int(quote_leg(rpc, block_hash, market, leg, volume, include_costs=False)["amount_out"])
+        base_price = Fraction(reference("base_to_usdc", wad), wad)
+        if direction == "usdc_to_base":
+            fee = -(-amount * fee_rate // wad)
+            impact = amount - Fraction(output * unit, reference(direction, unit))
+        elif direction == "base_to_usdc":
+            fee = int(-(-amount * fee_rate // wad) * base_price)
+            impact = amount * base_price - output
+        else:
+            fee = int(sy_fee * base_price)
+            sample = reference(direction, wad)
+            impact = ((amount - Fraction(output * wad, sample)) if direction == "base_to_pt" else
+                      (Fraction(amount * sample, wad) - output)) * base_price
+        return fee, max(0, int(impact))
     if pool != UNIV2:
         raise ValueError("Для нового пула отсутствует проверенное разложение затрат")
     usdc, base = reserves[pool]
@@ -132,7 +152,7 @@ def embedded_costs(rpc, block_hash, market, direction, amount, output, sy_fee):
     return sy_fee * usdc // base, max(0, impact_base) * usdc // base
 
 
-def quote_leg(rpc, block_hash, pendle_market, direction, raw_amount):
+def quote_leg(rpc, block_hash, pendle_market, direction, raw_amount, *, include_costs=None):
     """Возвращает точную котировку одного обмена для заданного блока и входного объёма."""
     market = hex_input(pendle_market, 20)
     if market not in TOKENS:
@@ -183,7 +203,7 @@ def quote_leg(rpc, block_hash, pendle_market, direction, raw_amount):
         raise ValueError(f"неизвестное направление {direction}")
     result = dict(block_hash=block_hash, pool=pool, token_in=src, token_out=dst,
                   amount_in=str(amount), amount_out=str(output))
-    if market == ACTIVE_MARKET:
+    if include_costs or (include_costs is None and market == ACTIVE_MARKET):
         fee, impact = embedded_costs(rpc, block_hash, market, direction, amount, output, sy_fee)
         result.update(pool_fee_usdc=str(fee), slippage_usdc=str(impact))
     return result
@@ -216,7 +236,7 @@ def oracle_output(direction, amount, pt_usdc, base_usdc):
     return int(amount * Fraction(price_in) / price_out)
 
 
-def quote_with_oracle(rpc, block_hash, pendle_market, direction, raw_amount, *, pt_usdc, base_usdc):
+def quote_with_oracle(rpc, block_hash, pendle_market, direction, raw_amount, *, pt_usdc, base_usdc, include_costs=None):
     """Сверяет наличие поддерживаемого пула и сохраняет независимую оценку на том же блоке."""
     market = hex_input(pendle_market, 20)
     block_hash = hex_input(block_hash, 32)
@@ -224,10 +244,10 @@ def quote_with_oracle(rpc, block_hash, pendle_market, direction, raw_amount, *, 
     if market not in TOKENS or not 0 < amount < 2**256:
         raise ValueError("Неизвестный рынок или недопустимый размер обмена")
     if direction == "redeem_pt":
-        return quote_leg(rpc, block_hash, market, direction, amount)
+        return quote_leg(rpc, block_hash, market, direction, amount, include_costs=include_costs)
     oracle = oracle_output(direction, amount, pt_usdc, base_usdc)
     try:
-        result = quote_leg(rpc, block_hash, market, direction, amount)
+        result = quote_leg(rpc, block_hash, market, direction, amount, include_costs=include_costs)
     except ValueError:
         # Отказ eth_call, нулевой резерв и ничья по ликвидности сами по себе ничего не доказывают.
         # Требуется отдельный положительный ответ Ethereum об отсутствии байткода на каждом
