@@ -1,0 +1,14 @@
+GitHub Actions run 47720375630, job 146306410923
+Commit 8626d9ac7e746b2c65aa3a01d1ea8e74b24cc0a3
+ОС Ubuntu 24.04, Linux 7.0.0-1018-aws, x86_64.
+Процессор Intel Xeon 6975P-C, раннер видит четыре CPU. Измерение закреплено на одном CPU через taskset.
+Компилятор g++ 13.3.0, сборка CMake Release, DRE_WARNINGS_AS_ERRORS=ON.
+Замеры по историческим Ethereum блокам 22300000–23020000.
+profile=ethereum_oracle_simulated_execution dataset=full-risk-v1 sha256=454853a92f40be2f6637c619ec9319fec80a1ad0dea476fc42a8ec5fe7b296f9 historical_events=83 paths=200000
+below_6_seconds=83/83 p99_seconds=0.174914875 max_seconds=0.174914875 archived_positions_and_exit_quotes=10 all_costs_and_unobserved_quotes=synthetic
+synthetic_trades_per_day=40 jump_model=fixed paths=200000 reference_paths=1000000 reference_ltv=[0.8189781595,0.8189849823]
+accepted=300/300 p99_seconds=0.046158971 max_seconds=0.046695298
+synthetic_trades_per_day=100 jump_model=fixed paths=200000 reference_paths=1000000 reference_ltv=[0.7971663786,0.8010798042]
+accepted=300/300 p99_seconds=0.08091058 max_seconds=0.080979512
+synthetic_trades_per_day=100 jump_model=pareto paths=200000 reference_paths=1000000 reference_ltv=[0.8466484512,0.8490340331]
+accepted=300/300 p99_seconds=0.082847724 max_seconds=0.083040358

@@ -12,6 +12,12 @@ CMakeFiles/
 *.pdb
 *.ilk
 
+# Локальные журналы, запись сетевого сеанса и собранный архивный пример
+*.jsonl.gz
+*.recording.jsonl
+/examples/historical-morpho-v1.sqlite
+/examples/historical-morpho-v1.manifest
+
 # Служебное
 .vscode/
 .idea/

@@ -1,0 +1,52 @@
+# Публичная позиция Morpho на десяти блоках Ethereum
+
+Набор v1 для FR-POS-01/К1 содержит состояние на конец блоков 22720446–22720455. На первом блоке в логе 166 опубликовано событие `Borrow`. Адрес заёмщика взят из поля `onBehalf` этого события. Все десять блоков предшествуют погашению PT. [Транзакция займа](https://etherscan.io/tx/0xacdde22ae67b380918737815ea1d4f37bb8b4debf587578a3fb17cf9c82fa782) · [Рынок PT-sUSDe/USDC](https://app.morpho.org/ethereum/variable/0xbc552f0b14dd6f8e60b760a534ac1d8613d3539153b4d9675d697e048f2edc7e)
+
+В `snapshots.jsonl` одна JSON-запись на блок. Суммы даны целыми в минимальных единицах, ставка и LLTV имеют масштаб 10¹⁸, цена оракула выражена в минимальных единицах займа за минимальную единицу PT с масштабом 10³⁶. SHA-256 файла UTF-8/LF равен `450b87c35bdf9b09e53b071f324e43e03946cd4703caa5bf9aea6031e419d83d`.
+
+Количества взяты из `position` и `market`. Ставку вернул `borrowRateView` AdaptiveCurveIRM с параметрами и состоянием этого рынка. Цена взята из `price()` и сверена с произведением показания фида на `SCALE_FACTOR`. По проверенному коду это MorphoChainlinkOracleV2 с единственным PendleChainlinkOracle в режиме PT_TO_ASSET, окно 900 секунд. [Оракул Morpho](https://eth.blockscout.com/address/0x1376913337cec523b4ddead8a60edb1fa43ff1e3?tab=contract) · [Базовый фид Pendle](https://eth.blockscout.com/address/0x559d4ab011541a3cc0ca893bfcfa1df40c6531d7?tab=contract) · [Формула начисления процентов](https://github.com/morpho-org/morpho-blue/blob/main/src/libraries/periphery/MorphoBalancesLib.sol)
+
+Повторное чтение того же набора требует Python 3 и архивного Ethereum RPC с поддержкой EIP-1898. Команда для Bash, запуск из корня репозитория:
+
+```sh
+blocks=()
+for block in {22720446..22720455}; do blocks+=(--block "$block"); done
+python3 tools/protocol_snapshot.py \
+  --rpc https://eth-mainnet.public.blastapi.io \
+  --market 0xbc552f0b14dd6f8e60b760a534ac1d8613d3539153b4d9675d697e048f2edc7e \
+  --account 0x302892a9a3fe7094e4ba96fe5a20a28e05f408ea \
+  "${blocks[@]}" > /tmp/morpho-v1.jsonl
+sha256sum /tmp/morpho-v1.jsonl
+```
+
+Офлайн-тест проверяет SHA-256, цепочку хешей блока и результат C++ независимым вычислением в целых Python по формуле Morpho. Он сравнивает долг, стоимость залога, максимальный долг по LLTV и признак ликвидации на каждом блоке.
+
+## Котировки продажи всей позиции
+
+`quotes-v1.jsonl` содержит два последовательных вызова на каждом хеше из `snapshots.jsonl`. Pendle RouterStatic возвращает sUSDe за весь залог PT. Это разрешённый токен вывода SY. Затем BalancerQueries выдаёт USDC за полученный объём sUSDe. Учётным активом оракула PT остаётся USDe. На блоке 22720446 продажа 887079,847144828810612220 PT даёт 746045,562587516848813841 sUSDe, второй обмен даёт 195365,297736 USDC. [Pendle RouterStatic](https://docs.pendle.finance/pendle-v2-dev/Backend/RouterStatic) · [Адреса Balancer V2](https://docs-v2.balancer.fi/reference/contracts/deployment-addresses/mainnet.html)
+
+Сравниваются четыре известных прямых пула Ethereum для этой пары. Для Balancer V2 берутся резервы пула из Vault, для Curve и Uniswap V2 запрашиваются собственные резервы, для Uniswap V3 оба баланса токенов. На десяти проверенных блоках Balancer имеет больше каждого из токенов, чем любой из трёх остальных пулов. Поиск всех иных площадок в эту проверку не входит. Когда среди этих четырёх пулов нет единственного лидера по обоим запасам, адаптер возвращает ошибку.
+
+Два архивных узла независимо вернули одинаковые значения для всех десяти обменов. SHA-256 набора котировок v1 равен `d6d5acbc19f15ea199b8fb7c69600e084bb552e685106be8ed213c2a83025b55`. Команда воспроизведения:
+
+```sh
+python3 tools/protocol_quotes.py --rpc https://eth-mainnet.public.blastapi.io \
+  data/protocol_morpho/snapshots.jsonl > /tmp/quotes-v1.jsonl
+sha256sum /tmp/quotes-v1.jsonl
+```
+
+## Проверка цены оракула на 100 блоках
+
+`oracle-v1.jsonl` хранит результаты `observe([900,0])`, текущий индекс SY, сохранённый индекс PY и признак его кеширования, срок погашения PT, масштаб оракула и независимый ответ `price()`. Для проверки выбраны десять блоков примера и 90 блоков от 22300000 до 23190000 с шагом 10000. Набор включает блоки до и после погашения. SHA-256 v1 равен `bbbdece3f36723e265551882a286072104b4f484c6fab24e7edf0122a409cde0`.
+
+Расчёт C++ интегрирует среднее значение ln implied rate по разности двух накопленных наблюдений, вычисляет exp с целочисленными округлениями LogExpMath, берёт обратный курс, учитывает индексы SY и PY и масштаб Morpho. Эталонное поле `price` участвует только в сравнении. Первичные наблюдения получены прямыми вызовами `market.observe`; восстановление самих накопленных наблюдений из исторического потока событий проверяется отдельно. [Формула PendlePYOracleLib](https://github.com/pendle-finance/pendle-core-v2-public/blob/82e69f0b2279c85f250a87cb0fe16a2b432ebb72/contracts/oracles/PtYtLpOracle/PendlePYOracleLib.sol)
+
+```sh
+blocks=()
+while read -r block; do blocks+=(--block "$block"); done < <(
+  { seq 22720446 22720455; seq 22300000 10000 23190000; } | sort -n
+)
+python3 tools/protocol_oracle_history.py --rpc https://eth-mainnet.public.blastapi.io \
+  "${blocks[@]}" > /tmp/oracle-v1.jsonl
+sha256sum /tmp/oracle-v1.jsonl
+```

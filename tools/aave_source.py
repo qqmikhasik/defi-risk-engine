@@ -1,0 +1,363 @@
+#!/usr/bin/env python3
+"""FR-POS-12, FR-DATA-01/07. Состояние одной позиции Ethereum Core в закреплённом блоке."""
+import argparse
+import hashlib
+import http.client
+import json
+from pathlib import Path
+import sqlite3
+import sys
+import time
+import urllib.error
+
+from protocol_snapshot import Rpc, address, hex_input
+from protocol_oracle_history import calldata, words
+
+POOL = "0x87870bca3f3fd6335c3f4ce8392d69350b4fa4e2"
+PROVIDER = "0x2f39d218133afab8f2b819b1066c7e434ad94e9e"
+USDC = "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"
+IMPL_SLOT = "0x360894a13ba1a3210667c828492db98dca3e2076cc3735a920a3ca505d382bbc"
+KNOWN = {11: "0x728a138a4823392c2efa55e028d434f526fe03cf", 12: "0x4295fe69b3e978eb511e4558b4407ad871612fcb"}
+WAD = 10**18
+BPS = 10000
+DISCOUNT_EVENT = "0xe7aeb8a1ea5fad231a3adab20d104ce54d73c54add2b15a9349d60e23ed3b645"
+MAX = 2**256 - 1
+
+
+def up(a, b):
+    return -(-a // b)
+
+
+def read_position(rpc, header, pt, user):
+    """Читает фактические балансы и агрегаты пула. Адреса передаются в ABI после проверки."""
+    block_hash = hex_input(header["hash"], 32)
+    pin = dict(blockHash=block_hash, requireCanonical=True)
+    token = int(hex_input(pt, 20), 16)
+    account = int(hex_input(user, 20), 16)
+    usdc = int(USDC, 16)
+
+    def call(to, sig, args=(), count=1):
+        raw = rpc.read("eth_call", [dict(to=to, data=calldata(sig, *args)), pin])
+        return words(raw, count)
+
+    impl = address(int(hex_input(rpc.read("eth_getStorageAt", [POOL, IMPL_SLOT, pin]), 32), 16))
+    revision, = call(POOL, "0148170e")
+    # LegacyData сохраняет свой ABI. Если незнакомая реализация меняет ответ, данные непригодны.
+    coll = call(POOL, "35ea6a75", [token], 15)
+    loan = call(POOL, "35ea6a75", [usdc], 15)
+    if coll[8] == 0 or loan[10] == 0:
+        raise ValueError(f"Рынок aave-v3:{pt} не найден на блоке {int(header['number'],16)}")
+    category, = call(POOL, "eddf1b79", [account])
+    config, = call(POOL, "4417a583", [account])
+    collateral_bit = 1 << (2 * coll[7] + 1)
+    debt_bit = 1 << (2 * loan[7])
+    if config & ~(collateral_bit | debt_bit):
+        raise ValueError("помимо выбранной пары в состоянии счёта есть другие активы")
+    lt, bonus = (coll[0] >> 16) & 65535, (coll[0] >> 32) & 65535
+    if category:
+        bitmap, = call(POOL, "b0771dba", [category])
+        if bitmap & (1 << coll[7]):
+            _, lt, bonus = call(POOL, "b286f467", [category], 3)
+    oracle = address(call(PROVIDER, "fca513a8")[0])
+    pt_price, = call(oracle, "b3596f07", [token])
+    usdc_price, = call(oracle, "b3596f07", [usdc])
+    collateral, = call(address(coll[8]), "70a08231", [account])
+    debt, = call(address(loan[10]), "70a08231", [account])
+    account_data = call(POOL, "bf92857c", [account], 6)
+    source = address(call(oracle, "92bf2be0", [token])[0])
+    optional = {}
+    # У произвольного источника может не быть ABI линейного адаптера.
+    probe = rpc.read("eth_getCode", [source, pin])
+    if probe != "0x" and all(selector in probe.lower() for selector in ("df904837", "ee01e5e7", "c1cd409d")):
+        principal, = call(source, "df904837")
+        scale, = call(source, "ee01e5e7")
+        if principal == token and scale == WAD:
+            rate, = call(source, "c1cd409d")
+            maturity, = call(source, "8e12c0cd")
+            events = rpc.read("eth_getLogs", [{"blockHash": block_hash, "address": source, "topics": [DISCOUNT_EVENT]}])
+            for event in events:
+                if (event["blockHash"].lower() != block_hash or event["address"].lower() != source or
+                        event.get("removed") or event["topics"] != [DISCOUNT_EVENT]):
+                    raise ValueError("лог изменения ставки не принадлежит адаптеру или блоку")
+                words(event["data"], 2)
+            optional = dict(discount_rate_wad=rate, maturity=maturity, discount_updates=len(events))
+    return dict(**optional, number=int(header["number"], 16), hash=block_hash, parent=hex_input(header["parentHash"], 32),
+                timestamp=int(header["timestamp"], 16), implementation=impl, revision=revision,
+                collateral=collateral, debt=debt, pt_price=pt_price, usdc_price=usdc_price,
+                pt_unit=10**((coll[0] >> 48) & 255), debt_unit=10**((loan[0] >> 48) & 255),
+                lt_bps=lt if config & collateral_bit else 0, bonus_bps=bonus,
+                account_hf=account_data[5], account_lt=account_data[3],
+                account_collateral=account_data[0], account_debt=account_data[1])
+
+
+def value(row):
+    return (row["collateral"] * row["pt_price"] // row["pt_unit"],
+            up(row["debt"] * row["usdc_price"], row["debt_unit"]))
+
+
+def health(row, mode):
+    coll, debt = value(row)
+    if mode == "live":
+        return row["account_hf"], row["account_lt"], row["account_collateral"], row["account_debt"]
+    lt = row["lt_bps"]
+    return (MAX if not debt else (coll * lt * WAD + debt // 2) // debt // BPS), lt, coll, debt
+
+
+def max_liquidation(row, hf, collateral_value, debt_value):
+    """Объёмы события для известного пула и единственной пары; все величины целые."""
+    debt, collateral = row["debt"], row["collateral"]
+    price, unit = row["pt_price"], row["pt_unit"]
+    usdc, du, bonus = row["usdc_price"], row["debt_unit"], row["bonus_bps"]
+    limit = debt
+    if hf > 95 * WAD // 100 and min(collateral_value, debt_value) >= 2000 * 10**8:
+        half = (debt_value * 5000 + 5000) // BPS
+        if debt_value > half:
+            limit = min(debt, half * du // usdc)
+
+    def amounts(amount):
+        seized = ((usdc * amount * unit) // (price * du)) * bonus // BPS
+        if seized > collateral:
+            return up((price * collateral * du // (usdc * unit)) * BPS, bonus), collateral
+        return amount, seized
+
+    def legal(amount):
+        repaid, seized = amounts(amount)
+        return (repaid == debt or seized == collateral or
+                (up((debt - repaid) * usdc, du) >= 1000 * 10**8 and
+                 (collateral - seized) * price // unit >= 1000 * 10**8))
+
+    if not legal(limit):
+        low, high = 0, limit
+        while low < high:
+            mid = (low + high + 1) // 2
+            if legal(mid):
+                low = mid
+            else:
+                high = mid - 1
+        limit = low
+    return amounts(limit)
+
+
+def evaluate(row, mode):
+    if mode not in ("live", "paper-trading", "backtest"):
+        raise ValueError("неизвестный режим Aave")
+    if min(row["pt_price"], row["usdc_price"], row["pt_unit"], row["debt_unit"]) <= 0:
+        raise ValueError("нет цены одного из активов Aave")
+    if min(row["debt"], row["collateral"]) < 0 or not 0 <= row["lt_bps"] <= BPS:
+        raise ValueError("недопустимые балансы или порог Aave")
+    hf, lt, collateral_value, debt_value = health(row, mode)
+    known = KNOWN.get(row["revision"]) == row["implementation"]
+    repaid = seized = 0
+    action = "none"
+    if row["debt"] and hf < WAD:
+        if mode == "live":
+            action = "warn"
+        elif not known:
+            action, repaid, seized = "assumed_full", row["debt"], row["collateral"]
+        else:
+            repaid, seized = max_liquidation(row, hf, collateral_value, debt_value)
+            action = "full" if repaid == row["debt"] or seized == row["collateral"] else "partial"
+    return hf, lt, collateral_value, debt_value, int(known), action, repaid, seized
+
+
+def discount_upper(lt_bps, rate_wad, step_wad, seconds):
+    """FR-RISK-18: L_U по текущей ставке и одному повышению, в WAD."""
+    if not 0 <= lt_bps <= BPS or min(rate_wad, step_wad, seconds) < 0:
+        raise ValueError("недопустимый сценарий дисконта Aave")
+    base = 31536000 * WAD - rate_wad * seconds
+    if base <= 0:
+        raise ValueError("цена адаптера до изменения неположительна")
+    return lt_bps * WAD * max(0, base - step_wad * seconds) // (BPS * base)
+
+
+def trading_fields(row, synthetic):
+    market = row.get("execution")
+    if market is None:
+        return ["-"]
+    names = ("borrow_index", "supply_index", "borrow_apr", "pt_yield", "rebalance_cost",
+             "protocol_fee", "gas", "slippage", "redemption_num", "redemption_den")
+    fields = [market[k] for k in names]
+    legs = ("pt_to_base", "base_to_usdc", "usdc_to_base", "base_to_pt", "redeem_pt")
+    quotes = market["quotes"]
+    if len(quotes) > 1024:
+        raise ValueError("слишком много котировок Aave в блоке")
+    fields.append(len(quotes))
+    for q in quotes:
+        rate = q["kind"] == "synthetic_rate"
+        if ((rate and not synthetic) or q["kind"] not in ("exact", "synthetic_rate")
+                or q["amount_in"] <= 0 or q["amount_out"] < 0):
+            raise ValueError("непригодная котировка Aave")
+        fields.extend((legs.index(q["leg"]), int(rate), q["amount_in"], q["amount_out"]))
+    return fields
+
+
+def print_row(row, mode, synthetic=False):
+    if mode == "live":
+        result = evaluate(row, mode)
+        collateral, debt = row["collateral"], row["debt"]
+    else:
+        # Балансы виртуальной позиции принадлежат исполнителю. Для её открытия
+        # и переоценки на этом блоке достаточно данных резерва и рынка.
+        known = int(KNOWN.get(row["revision"]) == row["implementation"])
+        result = (0, row["lt_bps"], 0, 0, known, "none", 0, 0)
+        collateral = debt = 0
+    fields = [row["number"], hex_input(row["hash"], 32), hex_input(row["parent"], 32), row["timestamp"],
+              hex_input(row["implementation"], 20), row["revision"], collateral, debt, *result]
+    rate = row.get("discount_rate_wad")
+    bound = discount_upper(result[1], rate, WAD // 100, max(0, row["maturity"] - row["timestamp"])) if rate is not None else "-"
+    fields.extend([rate if rate is not None else "-", bound, row.get("discount_updates", 0)])
+    fields.extend(row[k] for k in ("pt_price", "usdc_price", "pt_unit", "debt_unit", "bonus_bps"))
+    fields.append(row.get("maturity", 0))
+    fields.extend(trading_fields(row, synthetic))
+    print(*fields, sep="\t", flush=True)
+
+
+class AaveRpc(Rpc):
+    @staticmethod
+    def result(response, req_id, method):
+        error = response.get("error", {})
+        message = str(error.get("message", "")).lower()
+        if error.get("code") in (-32005, 429, 502, 503, 504) or any(
+                word in message for word in ("header not found", "not canonical", "rate limit", "timeout")):
+            raise ConnectionError(f"{method}: {message}")
+        return Rpc.result(response, req_id, method)
+
+    def request(self, payload):
+        try:
+            return super().request(payload)
+        except urllib.error.HTTPError as exc:
+            if exc.code in (408, 429) or exc.code >= 500:
+                raise
+            raise ValueError(f"Узел отказал в чтении Aave, HTTP {exc.code}") from exc
+
+
+def stream(rpc, pt, account, pause=time.sleep):
+    """Читает следующее состояние только после успешного чтения всех полей текущего."""
+    headers = {}
+    interrupted = False
+    while True:
+        try:
+            height = int(rpc.read("eth_blockNumber", []), 16)
+            tip = next(reversed(headers), None)
+            number = height if tip is None else min(tip + 1, height)
+            header = rpc.read("eth_getBlockByNumber", [hex(number), False])
+            if int(header["number"], 16) != number:
+                raise ValueError("узел вернул другой блок")
+            block_hash = hex_input(header["hash"], 32)
+            if tip is not None and (number <= tip or header["parentHash"].lower() != headers[tip]):
+                if number <= tip and headers.get(number) == block_hash:
+                    if number == tip and interrupted:
+                        yield ("RECOVERED", tip, headers[tip])
+                        interrupted = False
+                    pause(1)
+                    continue
+                ancestor = min(tip, number - 1)
+                while ancestor in headers:
+                    canonical = rpc.read("eth_getBlockByNumber", [hex(ancestor), False])
+                    if int(canonical["number"], 16) == ancestor and canonical["hash"].lower() == headers[ancestor]:
+                        break
+                    ancestor -= 1
+                if ancestor not in headers:
+                    raise ValueError("реорганизация глубже исходного снимка Aave")
+                yield ("REORG", ancestor, headers[ancestor])
+                for orphan in range(ancestor + 1, tip + 1):
+                    del headers[orphan]
+                interrupted = True
+                continue
+            row = read_position(rpc, header, pt, account)
+            yield row
+            headers[number] = block_hash
+        except (OSError, http.client.IncompleteRead):
+            if not interrupted and headers:
+                tip = next(reversed(headers))
+                yield ("INTERRUPTED", tip, headers[tip])
+            print("Связь с узлом Aave прервана, повтор чтения", file=sys.stderr, flush=True)
+            interrupted = True
+            pause(1)
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("mode", choices=["backtest", "paper-trading", "live"])
+    p.add_argument("pt")
+    p.add_argument("source")
+    p.add_argument("account")
+    p.add_argument("--replay", action="store_true", help="фиксированный SQLite-поток для выбранного режима")
+    args = p.parse_args()
+    pt = hex_input(args.pt, 20)
+    if args.mode == "backtest" or args.replay:
+        path = Path(args.source).resolve()
+        with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
+            db.execute("BEGIN")
+            meta = dict(db.execute("SELECT name,value FROM aave_meta"))
+            if meta["chain_id"] != "1" or not meta["version"]:
+                raise ValueError("сеть или версия набора Aave не совпадают")
+            ordered = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='aave_events'").fetchone()
+            query = ("SELECT sequence,record FROM aave_events ORDER BY sequence" if ordered else
+                     "SELECT number,snapshot FROM aave_blocks ORDER BY number")
+            if meta["market"] != pt:
+                first = db.execute(query).fetchone()
+                if not first: raise ValueError("Набор Aave пуст")
+                number = json.loads(first[1])["number"]
+                raise ValueError(f"Рынок aave-v3:{pt} не найден на блоке {number}")
+            digest = hashlib.sha256()
+            count = 0
+            for key, record in db.execute(query):
+                if ordered and key != count+1:
+                    raise ValueError("пропуск номера доставки Aave")
+                if not ordered and json.loads(record)["number"] != key:
+                    raise ValueError("номер блока расходится с ключом набора Aave")
+                digest.update((record + "\n").encode())
+                count += 1
+            if not count or digest.hexdigest() != meta["sha256"]:
+                raise ValueError(f"Набор Aave {path.name}, версия {meta['version']}: "
+                                 f"ожидается {meta['sha256']}, получен {digest.hexdigest()}")
+            provenance = meta.get("provenance", "fixed_aave_snapshot")
+            if provenance not in ("synthetic_aave", "fixed_aave_snapshot"):
+                raise ValueError("неизвестное происхождение данных Aave")
+            print("META", meta["version"], meta["sha256"], provenance, sep="\t", flush=True)
+            for _, record in db.execute(query):
+                row = json.loads(record)
+                kind = row.get("event", "end_block")
+                if ordered and kind in ("interrupted", "reorg", "recovered"):
+                    print(kind.upper(), int(row["number"]), hex_input(row["hash"],32), sep="\t", flush=True)
+                elif kind == "end_block":
+                    print_row(row, args.mode, provenance == "synthetic_aave")
+                else:
+                    raise ValueError("неизвестный вид события Aave")
+        return
+    account = hex_input(args.account, 20) if args.mode == "live" else "0x" + "00" * 20
+    rpc = AaveRpc(args.source)
+    while True:
+        try:
+            chain_id = int(rpc.read("eth_chainId", []), 16)
+            break
+        except (OSError, http.client.IncompleteRead):
+            print("Ожидание связи с узлом Aave до начального снимка", file=sys.stderr, flush=True)
+            time.sleep(1)
+    if chain_id != 1:
+        raise ValueError("ожидается Ethereum Core")
+    if args.mode == "paper-trading":
+        head = rpc.read("eth_getBlockByNumber", ["latest", False])
+        pin = dict(blockHash=hex_input(head["hash"], 32), requireCanonical=True)
+        number = int(head["number"], 16)
+        raw = rpc.read("eth_call", [dict(to=POOL, data=calldata("35ea6a75", int(pt, 16))), pin])
+        if not words(raw, 15)[8]:
+            raise ValueError(f"Рынок aave-v3:{pt} не найден на блоке {number}")
+        expiry, = words(rpc.read("eth_call", [dict(to=pt, data="0xe184c9be"), pin]), 1)
+        if expiry <= int(head["timestamp"], 16):
+            raise ValueError(f"Открытие Aave: срок погашения PT {expiry} наступил к блоку {number}")
+        raise ValueError(f"Блок {number}: отсутствуют проверенные котировки и расходы атомарного открытия Aave")
+    print("META", "ethereum-mainnet", "-", sep="\t", flush=True)
+    for record in stream(rpc, pt, account):
+        if isinstance(record, tuple):
+            print(*record, sep="\t", flush=True)
+        else:
+            print_row(record, args.mode)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, KeyError, TypeError, sqlite3.Error, OSError) as error:
+        sys.exit(f"Ошибка источника Aave: {error}")

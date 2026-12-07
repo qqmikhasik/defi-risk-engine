@@ -1,0 +1,129 @@
+"""FR-EXEC-03: котировки известного маршрута PT-sUSDe-31JUL2025 ↔ sUSDe ↔ USDC."""
+from functools import lru_cache
+from protocol_oracle_history import MARKET, PT, YT, calldata, words
+from protocol_snapshot import hex_input
+
+SUSDE = "0x9d39a5de30e57443bff2a8307a4256c8797a3497"
+USDC = "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"
+ROUTER = "0x263833d47ea3fa4a30f269323aba6a107f9eb14c"
+VAULT = "0xba12222222228d8ba445958a75a0704d566bf2c8"
+BAL_QUERIES = "0xe39b5e3b6d74016b2f6a9673d7d7493b6df549d5"
+UNI_QUOTER = "0x61ffe014ba17989e743c5f6cb21bf9697530b21e"
+BALANCER = "0xb819feef8f0fcdc268afe14162983a69f6bf179e"
+POOL_ID = int(BALANCER + "000000000000000000000689", 16)
+CURVE = "0x9c7809c813bcc67e288c56d5ce5e0225996bfcd2"
+UNIV3 = "0x4e0f19d310c31be732bae1a53b465087fdbdeab8"  # комиссия пула 500/10^6
+UNIV2 = "0x2289f64e11a3c6a3e23d5f0c705bb0bb7661278a"
+
+
+def call_at(rpc, block_hash, target, selector, args, count):
+    req = {"to": target, "data": calldata(selector, *args)}
+    pin = {"blockHash": hex_input(block_hash, 32), "requireCanonical": True}
+    return words(rpc.read("eth_call", [req, pin]), count)
+
+
+@lru_cache(maxsize=64)
+def stable_pool(rpc, block_hash):
+    """Выбирает пул с наибольшим запасом каждого токена среди четырёх пулов набора."""
+    pin = dict(blockHash=hex_input(block_hash, 32), requireCanonical=True)
+    candidates = [(CURVE, "4903b0d1", [0]), (CURVE, "4903b0d1", [1]),  # balances
+                  (USDC, "70a08231", [int(UNIV3, 16)]), (SUSDE, "70a08231", [int(UNIV3, 16)]),
+                  (UNIV2, "0902f1ac", []), (VAULT, "f94d4668", [POOL_ID])]
+    raw = rpc.batch([("eth_call", [{"to": addr, "data": calldata(sig, *args)}, pin])
+                     for addr, sig, args in candidates])
+    entries = [words(item, 1)[0] for item in raw[:4]]
+    v2_base, v2_usdc, _ = words(raw[4], 3)  # token0=sUSDe, token1=USDC
+    balances = words(raw[5], 11)
+    if (balances[0:2] != [96, 224] or balances[3] != 3 or balances[7] != 3 or
+            balances[4:7] != [int(SUSDE, 16), int(USDC, 16), int(BALANCER, 16)]):
+        raise ValueError("неожиданный состав Balancer pool")
+    amounts = {CURVE: tuple(entries[:2]), UNIV3: tuple(entries[2:4]), UNIV2: (v2_usdc, v2_base),
+               BALANCER: (balances[9], balances[8])}
+    # Сравниваем одни и те же токены. Для этих блоков лидер превосходит остальные по обоим запасам.
+    winners = [pool for pool, (u, s) in amounts.items()
+               if u and s and all(u >= a and s >= b for a, b in amounts.values())]
+    if len(winners) != 1:
+        raise ValueError("среди проверенных пулов нет единственного лидера по обоим токенам")
+    return winners[0], amounts
+
+
+def quote_leg(rpc, block_hash, pendle_market, direction, raw_amount):
+    """Возвращает точную котировку одного обмена для заданного блока и входного объёма."""
+    if hex_input(pendle_market, 20) != MARKET:
+        raise ValueError(f"неподдерживаемый рынок котировок {pendle_market}")
+    block_hash = hex_input(block_hash, 32)
+    amount = int(raw_amount)
+    if amount <= 0 or amount >= 1 << 256:
+        raise ValueError("размер обмена вне диапазона")
+    if direction in ("pt_to_base", "base_to_pt", "redeem_pt"):
+        pool = MARKET
+        if direction == "pt_to_base":
+            src, dst = PT, SUSDE
+            output = call_at(rpc, block_hash, ROUTER, "31562d05", [int(MARKET, 16), amount, int(SUSDE, 16)], 5)[0]
+        elif direction == "base_to_pt":
+            src, dst = SUSDE, PT
+            output = call_at(rpc, block_hash, ROUTER, "26e44ccf", [int(MARKET, 16), int(SUSDE, 16), amount], 5)[0]
+        else:
+            header = rpc.read("eth_getBlockByHash", [block_hash, False])
+            if not header or hex_input(header["hash"], 32) != block_hash:
+                raise ValueError("RPC вернул другой блок для погашения PT")
+            expiry, = call_at(rpc, block_hash, MARKET, "e184c9be", [], 1)
+            if int(header["timestamp"], 16) < expiry:
+                raise ValueError("для отдельного погашения PT срок ещё не наступил")
+            src, dst = PT, SUSDE
+            output, = call_at(rpc, block_hash, ROUTER, "09fa708a", [int(YT, 16), amount, int(SUSDE, 16)], 1)
+    elif direction in ("base_to_usdc", "usdc_to_base"):
+        selling = direction == "base_to_usdc"
+        src, dst = (SUSDE, USDC) if selling else (USDC, SUSDE)
+        pool, reserves = stable_pool(rpc, block_hash)
+        if pool == BALANCER:
+            # querySwap(SingleSwap, FundManagement); динамические bytes userData пусты.
+            args = [160, 0, 0, 0, 0, POOL_ID, 0, int(src, 16), int(dst, 16), amount, 192, 0]
+            output, = call_at(rpc, block_hash, BAL_QUERIES, "e969f6b3", args, 1)
+        elif pool == UNIV3:
+            args = [int(src, 16), int(dst, 16), amount, 500, 0]
+            output = call_at(rpc, block_hash, UNI_QUOTER, "c6a5026a", args, 4)[0]
+        elif pool == CURVE:
+            output, = call_at(rpc, block_hash, CURVE, "5e0d443f", [int(selling), int(not selling), amount], 1)
+        else:
+            usdc, base = reserves[UNIV2]
+            supply, target = (base, usdc) if selling else (usdc, base)
+            # UniswapV2Router02.getAmountOut, комиссия 0,3%.
+            output, = call_at(rpc, block_hash, "0x7a250d5630b4cf539739df2c5dacb4c659f2488d",
+                              "054d50d4", [amount, supply, target], 1)
+    else:
+        raise ValueError(f"неизвестное направление {direction}")
+    return dict(block_hash=block_hash, pool=pool, token_in=src, token_out=dst,
+                amount_in=str(amount), amount_out=str(output))
+
+
+def main():
+    """Повторяет обе котировки на каждый блок набора позиций, без записи в файл."""
+    import argparse
+    import json
+    from protocol_snapshot import Rpc
+    parser = argparse.ArgumentParser(description=main.__doc__)
+    parser.add_argument("--rpc", required=True)
+    parser.add_argument("snapshots", help="JSONL с публичными состояниями Morpho")
+    args = parser.parse_args()
+    rpc = Rpc(args.rpc)
+    if int(rpc.read("eth_chainId", []), 16) != 1:
+        raise ValueError("ожидается Ethereum mainnet")
+    with open(args.snapshots, encoding="utf-8") as source:
+        for line in source:
+            position = json.loads(line)
+            if position["collateral_token"] != PT or position["loan_token"] != USDC:
+                raise ValueError("неподдерживаемая пара токенов")
+            block, market = position["block_hash"], position["pendle_market"]
+            sell = quote_leg(rpc, block, market, "pt_to_base", position["collateral"])
+            exchange = quote_leg(rpc, block, market, "base_to_usdc", sell["amount_out"])
+            print(json.dumps(dict(block_number=position["block_number"], pt_to_base=sell, base_to_usdc=exchange),
+                             sort_keys=True, separators=(",", ":")), flush=True)
+
+
+if __name__ == "__main__":
+    import sys
+    try:
+        main()
+    except (ValueError, KeyError, OSError) as exc:
+        sys.exit(str(exc))

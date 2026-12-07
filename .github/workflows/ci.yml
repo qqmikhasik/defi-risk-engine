@@ -2,7 +2,10 @@
 # на GitHub Pages. Actions закреплены по хешу коммита, версия указана в комментарии.
 name: CI
 
-on: push
+on:
+  push:
+  pull_request:
+    branches: [main]
 
 permissions:
   contents: read
@@ -16,17 +19,46 @@ jobs:
         with:
           persist-credentials: false
       - name: Конфигурация
-        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+        run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DDRE_WARNINGS_AS_ERRORS=ON
       - name: Сборка
         run: cmake --build build --parallel
       - name: Тесты
         run: ctest --test-dir build --output-on-failure
+      - name: Контрольный backtest и независимая сверка отчёта
+        run: |
+          ./build/defi-risk-engine --config examples/control.conf > build/control.out
+          python3 tools/check_report.py decisions.jsonl.gz build/control.out
       - name: Бенчмарк
         run: ./build/bench/morpho_position_bench
 
+  risk-profile:
+    name: Проверка точности и времени на одном процессоре
+    if: github.event_name == 'push' && startsWith(github.event.head_commit.message, 'perf:')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Подготовка измерений
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DDRE_WARNINGS_AS_ERRORS=ON
+          cmake --build build --target risk_model_acceptance risk_model_full_bench --parallel 2
+          python3 bench/risk_model_prepare_full.py build/nft01-input
+      - name: Измерения FR-RISK-07 и НФТ-01
+        run: |
+          set -euo pipefail
+          uname -a
+          lscpu
+          c++ --version
+          sha256sum build/nft01-input/*.sqlite build/bench/risk_model_acceptance build/bench/risk_model_full_bench
+          cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
+          echo "CPU affinity $cpu; Release; 200000 paths"
+          taskset -c "$cpu" ./build/bench/risk_model_acceptance | tee build/mc-acceptance.txt
+          taskset -c "$cpu" ./build/bench/risk_model_full_bench build/nft01-input/full-risk-v1.manifest | tee build/full-risk.csv
+
   docs:
     name: Документация
-    if: github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-24.04
     permissions:
