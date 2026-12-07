@@ -89,6 +89,7 @@ struct Event {
     bool oracle_price_unverified{false};  ///< Заголовок принят, цена исторического блока не подтверждена.
     std::optional<UInt256> observed_oracle_price{}; ///< price() Morpho в масштабе 10^36.
     std::optional<UInt256> observed_log_implied_rate_wad{}; ///< ln implied rate, WAD.
+    UInt256 accrued_collateral{};  ///< Прирост залога от индекса депозита Aave на событии.
 };
 
 /// @brief Направление обмена в выбранном рынке, включая выкуп PT.

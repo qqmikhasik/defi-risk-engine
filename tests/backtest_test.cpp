@@ -51,6 +51,32 @@ TEST(Backtest, ProtectsBothOracleValuationsWithSmallestSale) {
     EXPECT_EQ(*risk->reduce_debt,sale);
 }
 
+TEST(Backtest, UsesProtocolUpperBoundAndAccruesCollateralOnce) {
+    const auto settings = read_settings(DRE_EXAMPLE_DIR "/control.conf");
+    Dataset db(settings.dataset);
+    MarketHistory source(db, settings);
+    const auto first = source.start();
+    const auto snapshot = source.observation(first).value();
+    SimulatedExecution execution;
+    EventEngine engine(source, execution, [&](const Position& p, const Event& e, const auto& q) {
+        return market_risk(source, snapshot, source.maturity(), settings, p, e, q, {}, .75);
+    }, {1000, 800, 0, true});
+    Event event;
+    event.sequence = 1;
+    event.block = first;
+    event.accrued_collateral = 10;
+    const auto result = engine.process(event);
+    ASSERT_TRUE(result.decision);
+    EXPECT_EQ(result.position.collateral, 1010);
+    EXPECT_EQ(result.decision->action, Action::reduce_leverage);
+    EXPECT_DOUBLE_EQ(result.decision->effective_target, .75);
+    EXPECT_FALSE(result.decision->risk.probability_available);
+    event.sequence = 2;
+    const auto duplicate = engine.process(event);
+    EXPECT_EQ(duplicate.status, EventStatus::duplicate);
+    EXPECT_EQ(duplicate.position.collateral, 1010);
+}
+
 TEST(Backtest, ReducesOnlyOnSeventhBlockAndSettlesOnEighth) {
     const auto s=read_settings(DRE_EXAMPLE_DIR "/control.conf");
     Dataset db(s.dataset);
