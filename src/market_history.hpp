@@ -51,6 +51,8 @@ public:
     std::vector<RateTrade> rates_at(const BlockRef&, std::int64_t since) const;
     /// Индекс Morpho после начисления процентов на наблюдавшемся блоке.
     std::optional<MorphoBorrowIndex> borrow_index(const BlockRef&) const;
+    /// Свободный заём USDC на данном блоке, если набор содержит историю ликвидности.
+    std::optional<UInt256> available_borrow(const BlockRef&) const;
     /// Рыночный прогноз для текущего LTV по истории, доступной к этому блоку.
     std::optional<MarketForecast> forecast(const Position&, const Event&, const MarketObservation&);
     /// Время погашения выбранного рынка.
@@ -61,8 +63,8 @@ private:
     std::size_t cursor_{};
     std::int64_t maturity_{};
     bool simulated_quotes_{}, twap_{}, delivery_order_{}, indexed_morpho_{};
-    bool has_quote_costs_{};
-    double epsilon_{};
+    bool has_quote_costs_{}, meta_twap_{}, has_liquidity_{};
+    TwapRiskConfig twap_config_;
     std::int64_t window_seconds_{};
     std::optional<TwapRiskResult> last_forecast_;
     std::optional<std::int64_t> forecast_at_;

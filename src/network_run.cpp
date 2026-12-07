@@ -359,14 +359,9 @@ bool verify_twap_price(const std::vector<std::string>& row, const BlockRef& head
     const auto scale = UInt256(row.at(47));
     if (snapshot.oracle_type == "meta_pendle_twap") {
         if (row.size() != 53 || (row[52] != "primary" && row[52] != "backup")) return false;
-        const auto numerator = UInt256(row[50]);
-        const auto denominator = UInt256(row[51]);
-        if (numerator == 0 || denominator == 0) return false;
-        const auto backup = twap * numerator / denominator;
         const bool primary_active = row[52] == "primary";
-        if (backup != UInt256(row[48]) || (primary_active ? twap * scale : backup) != snapshot.oracle) {
-            return false;
-        }
+        if (!matches_meta_twap_price(twap, scale, UInt256(row[50]), UInt256(row[51]), UInt256(row[48]),
+                                     primary_active, snapshot.oracle)) return false;
         snapshot.meta_component = primary_active ? "Основной TWAP Pendle" : "Резервный TWAP Pendle × USDe/USD ÷ USDC/USD";
         return true;
     }
@@ -483,6 +478,10 @@ public:
             if (character >= 'A' && character <= 'F') {
                 character = static_cast<char>(character - 'A' + 'a');
             }
+        }
+        if (replay && initial.market_id != selected_market) {
+            throw std::invalid_argument("Рынок " + settings.market + " не найден на блоке " +
+                                        std::to_string(start.number));
         }
         if (initial.market_id != selected_market || initial.loan_token != kUsdc) {
             throw std::invalid_argument("Входной снимок не содержит выбранный рынок Morpho PT/USDC");
@@ -650,8 +649,7 @@ public:
             const TwapRiskInput input{trades, event.block.timestamp, *snapshot.expiry,
                                      *snapshot.twap_duration,
                                      finite_number(snapshot.lltv.str(), "LLTV") / 1e18};
-            TwapRiskConfig config;
-            config.epsilon = settings.epsilon;
+            const auto config = settings.twap_config();
             try {
                 const auto model = calibrate_twap_jumps(trades, since, event.block.timestamp);
                 if (snapshot.hybrid) {
@@ -737,6 +735,7 @@ int run_market(const RunSettings& settings, bool replay) {
     context.dataset_sha256 = source.digest;
     context.opening_costs = opening_costs;
     context.initial_morpho_liquidity = initial.opening_liquidity;
+    context.morpho_opening_gas_sample = initial.opening_liquidity.has_value();
     context.initial_position = position;
     context.initial_oracle_value_of_collateral = collateral_value(position.collateral, initial.oracle);
     source.accept();

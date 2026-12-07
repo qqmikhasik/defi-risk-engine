@@ -22,6 +22,11 @@ struct PendleTwap {
 /// Цена одного PT в учётном активе по PendlePYOracleLib, в WAD.
 UInt256 pendle_pt_to_asset(const PendleTwap& twap);
 
+/// Сверяет резервную и действующую цены MetaOracle с TWAP Pendle и масштабами фидов (FR-RISK-02).
+bool matches_meta_twap_price(const UInt256& twap, const UInt256& primary_scale,
+                             const UInt256& backup_numerator, const UInt256& backup_denominator,
+                             const UInt256& backup_price, bool primary_active, const UInt256& active_price);
+
 /// Цена линейного PT на время блока с точным масштабом действующего фида (FR-RISK-02/04).
 std::optional<UInt256> linear_discount_price(std::uint64_t timestamp, std::uint64_t expiry,
                                              const UInt256& discount_wad, const UInt256& numerator,

@@ -23,6 +23,7 @@ struct JournalContext {
     std::optional<std::int64_t> calibration_days;  ///< Длина окна для модели TWAP этого рынка.
     BlockRef start_block;                  ///< Блок исходного снимка.
     std::optional<UInt256> initial_morpho_liquidity;  ///< Доступный USDC при оценке по образцу Morpho.
+    bool morpho_opening_gas_sample{};  ///< Расход газа основан на транзакции Morpho блока 22516665.
     Costs opening_costs;                  ///< Расходы на открытие виртуальной позиции.
     Position initial_position;            ///< Исходные балансы после открытия.
     std::optional<UInt256> initial_oracle_value_of_collateral;  ///< Оценка исходного залога.

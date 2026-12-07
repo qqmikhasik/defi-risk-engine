@@ -5,8 +5,10 @@
 #include <charconv>
 #include <cmath>
 #include <fstream>
+#include <limits>
 #include <set>
 #include <stdexcept>
+#include <vector>
 
 namespace defi_risk {
 namespace {
@@ -33,11 +35,11 @@ UInt256 usdc(const std::string& value) {
 }
 }
 
-double finite_number(const std::string& value, const std::string& parameter) {
+double finite_number(const std::string& value, const std::string& parameter, const std::string& expectation) {
     double v{};
     auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), v);
     if (error != std::errc{} || end != value.data() + value.size() || !std::isfinite(v))
-        throw std::invalid_argument(parameter + ": требуется конечное число");
+        throw std::invalid_argument(parameter + ": " + expectation);
     return v;
 }
 std::map<std::string, std::string> read_fields(const std::filesystem::path& path) {
@@ -68,7 +70,7 @@ void require_distinct_paths(const std::filesystem::path& input, const std::files
 RunSettings read_settings(const std::filesystem::path& path) {
     const auto fields = read_fields(path);
     const std::set<std::string> names{"mode","market","account","rpc","capital","target","depeg",
-        "epsilon","dataset","journal","recording","interval_minutes"};
+        "epsilon","dataset","journal","recording","interval_minutes","twap_horizon_seconds","twap_paths","twap_seed"};
     for (const auto& [k,v] : fields)
         if (!names.contains(k)) throw std::invalid_argument(k + ": неизвестный параметр");
     auto get = [&](const std::string& key) -> std::string {
@@ -77,9 +79,22 @@ RunSettings read_settings(const std::filesystem::path& path) {
     };
     auto fraction = [&](const std::string& key, double fallback) {
         if (!fields.contains(key)) return fallback;
-        auto v = finite_number(get(key), key);
-        if (v < 0 || v >= 1) throw std::invalid_argument(key + ": диапазон [0,1)");
+        const bool positive = key == "epsilon";
+        const std::string range = positive ? "диапазон (0,1)" : "диапазон [0,1)";
+        const auto v = finite_number(get(key), key, range);
+        if (v < 0 || v >= 1 || (positive && v == 0)) throw std::invalid_argument(key + ": " + range);
         return v;
+    };
+    auto unsigned_setting = [&](const std::string& key, std::uint64_t fallback,
+                                std::uint64_t minimum, std::uint64_t maximum) {
+        if (!fields.contains(key)) return fallback;
+        const auto& text = fields.at(key);
+        std::uint64_t value{};
+        const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
+        if (error != std::errc{} || end != text.data() + text.size() || value < minimum || value > maximum)
+            throw std::invalid_argument(key + ": целое в диапазоне [" + std::to_string(minimum) + "," +
+                                        std::to_string(maximum) + "]");
+        return value;
     };
     RunSettings s;
     s.mode = get("mode"); s.market = get("market");
@@ -100,13 +115,20 @@ RunSettings read_settings(const std::filesystem::path& path) {
     } else s.rpc = get("rpc");
     if (fields.contains("recording")) s.recording = path.parent_path() / get("recording");
     s.journal = fields.contains("journal") ? std::filesystem::path(get("journal")) : "decisions.jsonl.gz";
-    s.target = fraction("target", .8); s.epsilon = fraction("epsilon", .0001);
-    if (s.epsilon == 0) throw std::invalid_argument("epsilon: диапазон (0,1)");
+    s.target = fraction("target", .8); s.epsilon = fraction("epsilon", s.epsilon);
+    // Время моделируется в double, число путей в расчёте вероятности тоже переводится в double.
+    constexpr auto kMaxExactInteger = std::uint64_t{1} << std::numeric_limits<double>::digits;
+    const auto max_paths = std::min<std::uint64_t>(kMaxExactInteger, std::vector<double>{}.max_size());
+    s.twap_horizon_seconds = static_cast<std::int64_t>(unsigned_setting(
+        "twap_horizon_seconds", s.twap_horizon_seconds, 1, kMaxExactInteger));
+    s.twap_paths = static_cast<std::size_t>(unsigned_setting("twap_paths", s.twap_paths, 1, max_paths));
+    s.twap_seed = unsigned_setting("twap_seed", s.twap_seed, 0, std::numeric_limits<std::uint64_t>::max());
     s.has_depeg = fields.contains("depeg"); s.depeg = fraction("depeg", 0);
     if (fields.contains("interval_minutes")) {
-        auto v = finite_number(get("interval_minutes"), "interval_minutes");
+        const std::string range = "целое в диапазоне [1,4294967295]";
+        auto v = finite_number(get("interval_minutes"), "interval_minutes", range);
         if (v != std::floor(v) || v < 1 || v > 4294967295.)
-            throw std::invalid_argument("interval_minutes: целое в диапазоне [1,4294967295]");
+            throw std::invalid_argument("interval_minutes: " + range);
         s.interval_minutes = static_cast<unsigned>(v);
     }
     require_distinct_paths(path, s.journal);
