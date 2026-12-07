@@ -15,6 +15,7 @@
 #include <vector>
 
 // Публичный ABI системных SQLite и zlib, как при чтении наборов и записи журналов.
+/// @cond SYSTEM_ABI
 extern "C" {
 struct sqlite3_stmt;
 int sqlite3_open_v2(const char*, sqlite3**, int, const char*);
@@ -32,6 +33,7 @@ gzFile_s* gzdopen(int, const char*);
 int gzwrite(gzFile_s*, const void*, unsigned);
 int gzclose(gzFile_s*);
 }
+/// @endcond
 
 namespace defi_risk {
 namespace {

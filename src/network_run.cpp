@@ -283,7 +283,7 @@ std::optional<MarketObservation> risk_inputs(const std::vector<std::string>& row
         return std::nullopt;
     }
     const bool twap = observation.uses_twap();
-    if (twap && !observation.price_verified) {
+    if (!observation.price_verified) {
         return std::nullopt;
     }
     const std::size_t last_required = twap ? 35 : 39;
@@ -380,8 +380,14 @@ Snapshot snapshot_at(const std::vector<std::string>& row, const BlockRef& header
     if (snapshot.uses_twap()) {
         snapshot.price_verified = verify_twap_price(row, header, snapshot);
     } else {
-        snapshot.price_verified = snapshot.oracle_type == "linear" ||
-                                  snapshot.oracle_type == "synthetic-linear";
+        if ((snapshot.oracle_type == "linear" || snapshot.oracle_type == "synthetic-linear") &&
+            snapshot.expiry && *snapshot.expiry >= 0 && header.timestamp >= 0 &&
+            row.at(38) != kMissing && row.at(39) != kMissing) {
+            const auto numerator = UInt256(row.size() == 52 ? row.at(50) : row.at(38));
+            const auto denominator = row.size() == 52 ? UInt256(row.at(51)) : kWad;
+            snapshot.price_verified = linear_discount_price(header.timestamp, *snapshot.expiry,
+                    UInt256(row.at(39)), numerator, denominator) == snapshot.oracle;
+        }
     }
     if (row.at(29) != kMissing) {
         snapshot.log_implied_rate = finite_number(row.at(29), "implied rate") / 1e18;
@@ -429,7 +435,7 @@ public:
             }
         }
         const auto response = wire_.request(init);
-        if ((response.size() != 41 && response.size() != 48 && response.size() != 50 && response.size() != 56) ||
+        if ((response.size() != 41 && response.size() != 48 && response.size() != 50 && response.size() != 52 && response.size() != 56) ||
             response[0] != "EVENT" || response[1] != "start") {
             throw std::invalid_argument("Нет начального снимка Ethereum");
         }
@@ -458,7 +464,7 @@ public:
         if (row == std::vector<std::string>{"EOF"}) {
             return std::nullopt;
         }
-        if ((row.size() != 41 && row.size() != 48 && row.size() != 50 && row.size() != 56) || row[0] != "EVENT") {
+        if ((row.size() != 41 && row.size() != 48 && row.size() != 50 && row.size() != 52 && row.size() != 56) || row[0] != "EVENT") {
             throw std::runtime_error("Источник не вернул событие Ethereum");
         }
         Event event;
@@ -486,6 +492,7 @@ public:
                                                             snapshot_at(row, event.block));
             const auto& snapshot = saved.first->second;
             event.observed_oracle_price = snapshot.oracle;
+            event.oracle_price_unverified = !snapshot.price_verified;
             event.observed_log_implied_rate_wad = optional_amount(row[29]);
             if (snapshot.risk) {
                 event.costs = snapshot.risk->costs;
@@ -765,7 +772,7 @@ int run_market(const RunSettings& settings, bool replay) {
                 }
                 result.observed_risk = std::move(metrics);
                 if (result.position.open && result.status == EventStatus::paused &&
-                    observation->uses_twap()) {
+                    (observation->uses_twap() || !observation->price_verified)) {
                     if (!result.reason.empty()) {
                         result.reason += ". ";
                     }

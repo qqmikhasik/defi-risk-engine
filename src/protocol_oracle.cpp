@@ -63,4 +63,13 @@ UInt256 pendle_pt_to_asset(const PendleTwap& t) {
     return t.sy_index < py ? price * t.sy_index / py : price;
 }
 
+std::optional<UInt256> linear_discount_price(std::uint64_t timestamp, std::uint64_t expiry,
+                                             const UInt256& discount_wad, const UInt256& numerator,
+                                             const UInt256& denominator) {
+    const auto remaining = expiry > timestamp ? expiry - timestamp : 0;
+    const auto discount = discount_wad * remaining / (365ULL * 86400);
+    if (discount >= kWad || denominator == 0 || numerator == 0) return std::nullopt;
+    return (kWad - discount) * numerator / denominator;
+}
+
 }  // namespace defi_risk

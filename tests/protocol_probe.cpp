@@ -11,6 +11,13 @@ int main(int argc, char* argv[]) {
     using defi_risk::UInt256;
 
     try {
+        if (argc == 7 && std::string(argv[1]) == "linear") {
+            auto price = defi_risk::linear_discount_price(std::stoull(argv[2]), std::stoull(argv[3]),
+                    UInt256(argv[4]), UInt256(argv[5]), UInt256(argv[6]));
+            if (!price) return 1;
+            std::cout << price->str() << '\n';
+            return 0;
+        }
         if (argc == 6 && std::string(argv[1]) == "rates") {
             defi_risk::Dataset db(argv[2]);
             defi_risk::RunSettings settings;

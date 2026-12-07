@@ -3,6 +3,8 @@
 #pragma once
 #include "protocol_uint.hpp"
 
+#include <optional>
+
 namespace defi_risk {
 
 /// Наблюдения и индексы, прочитанные на одном каноническом блоке.
@@ -19,5 +21,10 @@ struct PendleTwap {
 
 /// Цена одного PT в учётном активе по PendlePYOracleLib, в WAD.
 UInt256 pendle_pt_to_asset(const PendleTwap& twap);
+
+/// Цена линейного PT на время блока с точным масштабом действующего фида (FR-RISK-02/04).
+std::optional<UInt256> linear_discount_price(std::uint64_t timestamp, std::uint64_t expiry,
+                                             const UInt256& discount_wad, const UInt256& numerator,
+                                             const UInt256& denominator);
 
 }  // namespace defi_risk

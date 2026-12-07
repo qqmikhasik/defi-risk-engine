@@ -6,7 +6,7 @@ PROJECT_BRIEF          = "Риск ликвидации кредитной по�
 OUTPUT_DIRECTORY       = build
 HTML_OUTPUT            = docs
 OUTPUT_LANGUAGE        = Russian
-INPUT                  = README.md src docs/requirements docs/adr docs/acceptance.md docs/acceptance-matrix.md docs/defense.md data/protocol_morpho/README.md data/protocol_aave/README.md bench/risk_model_evidence.md
+INPUT                  = README.md src docs/requirements docs/adr docs/acceptance.md docs/acceptance-matrix.md docs/defense.md data/protocol_morpho data/protocol_morpho/paper-26578486-v1 data/protocol_aave bench/risk_model_evidence.md
 FILE_PATTERNS          = *.hpp *.cpp *.md
 FILTER_PATTERNS        = "*.md=sed -f tools/doxygen_math.sed"
 USE_MATHJAX            = YES

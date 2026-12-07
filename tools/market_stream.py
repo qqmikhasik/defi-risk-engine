@@ -110,6 +110,7 @@ class BlockStream:
         self.astate = None
 
         missing_market = None
+        last_error = None
         for index, node in enumerate(nodes):
             try:
                 if int(node.read("eth_chainId", []), 16) != 1:
@@ -124,12 +125,17 @@ class BlockStream:
             except MarketNotFound as error:
                 if missing_market is None:
                     missing_market = error
-            except RPC_ERRORS:
+            except RPC_ERRORS as error:
+                last_error = error
                 continue
         else:
             if missing_market is not None:
                 raise missing_market
-            raise ValueError("Нет доступного начального снимка выбранного рынка Ethereum")
+            message = "Нет доступного начального снимка выбранного рынка Ethereum"
+            # Текст HTTP-исключения может содержать приватный URL узла.
+            if last_error is not None:
+                message += f" ({type(last_error).__name__})"
+            raise ValueError(message)
 
     @staticmethod
     def _header(node, number):
@@ -145,7 +151,12 @@ class BlockStream:
         return str(int(hex_input(data, 9 * 32)[-64:], 16))
 
     def _observe(self, node, header):
-        result = self.read_snapshot(node, self.market, self.account, header.number)
+        if self.read_snapshot is snapshot:
+            canonical = dict(number=hex(header.number), hash=header.hash,
+                             parentHash=header.parent, timestamp=hex(header.timestamp))
+            result = snapshot(node, self.market, self.account, header.number, canonical_header=canonical)
+        else:
+            result = self.read_snapshot(node, self.market, self.account, header.number)
         if result["block_hash"] != header.hash:
             raise DivergentBranch("Снимок относится к другому хешу блока")
         result.setdefault("market_id", self.market)
@@ -159,6 +170,7 @@ class BlockStream:
             if result.get("oracle_type") == "ojo_pt_feed":
                 # Снимок Ojo уже содержит наблюдения своего рынка и обе цепочки фидов.
                 return result
+        if self.read_snapshot is snapshot and result.get("oracle_type") == "pendle_pt_to_asset_twap":
             try:
                 from protocol_oracle_history import observations
                 twap = observations(node, {"number": hex(header.number), "hash": header.hash,
@@ -335,7 +347,13 @@ class BlockStream:
 
         accepted = self.astate.header
         try:
-            if self._header(node, hex(accepted.number)).hash != accepted.hash:
+            if head.number == accepted.number:
+                parent_ok = head.hash == accepted.hash
+            elif head.number == accepted.number + 1:
+                parent_ok = head.parent == accepted.hash
+            else:
+                parent_ok = self._header(node, hex(accepted.number)).hash == accepted.hash
+            if not parent_ok:
                 return self._resolve_fork(node, head)
             if head.number > accepted.number + 1 and self.paused is None:
                 return self._interrupt("stale_data")
@@ -375,6 +393,8 @@ class BlockStream:
             return [MISSING, MISSING, "0"]
         result = [field(quote.get("amount_out")), field(quote.get("oracle_amount_out")),
                   "1" if quote.get("pool_missing") else "0"]
+        if quote.get("pool_fee_usdc") is not None:
+            result.extend([str(quote["pool_fee_usdc"]), str(quote["slippage_usdc"])])
         self.quotes[key] = result
         return result
 
@@ -498,7 +518,10 @@ def wire_event(event):
             field(implied_rate),
             *(field(snapshot.get(key)) for key in TWAP_FIELDS),
             *([field(snapshot.get("reserve_price")), field(snapshot.get("switch_at"))]
-              if snapshot.get("switch_at") is not None or snapshot.get("oracle_type") == "ojo_pt_feed" else []),
+              if (snapshot.get("switch_at") is not None or snapshot.get("oracle_type") == "ojo_pt_feed"
+                  or snapshot.get("linear_numerator") is not None) else []),
+            *([field(snapshot["linear_numerator"]), field(snapshot["linear_denominator"])]
+              if snapshot.get("linear_numerator") is not None else []),
             *([field(snapshot.get(key)) for key in HYBRID_FIELDS]
               if snapshot.get("oracle_type") == "ojo_pt_feed" else [])]
 

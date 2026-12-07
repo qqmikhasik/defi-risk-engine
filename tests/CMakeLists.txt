@@ -63,3 +63,15 @@ add_test(NAME ProtocolMorpho.ArchivePositions COMMAND ${Python3_EXECUTABLE}
 add_test(NAME Backtest.CommandLineAcceptance
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_cli.py
             $<TARGET_FILE:defi-risk-engine> ${PROJECT_SOURCE_DIR}/examples)
+
+add_test(NAME Archive.OpeningCostsAt22516665 COMMAND ${Python3_EXECUTABLE} -B
+    ${CMAKE_CURRENT_SOURCE_DIR}/check_archived_opening.py $<TARGET_FILE:defi-risk-engine>)
+add_test(NAME Archive.ExecutionCostsAt22494433 COMMAND ${Python3_EXECUTABLE} -B
+    ${CMAKE_CURRENT_SOURCE_DIR}/check_archived_execution.py $<TARGET_FILE:defi-risk-engine>)
+add_test(NAME ProtocolMorpho.LinearMetaPrice COMMAND ${Python3_EXECUTABLE} -B
+    ${PROJECT_SOURCE_DIR}/tools/check_linear_meta.py --data
+    ${PROJECT_SOURCE_DIR}/data/protocol_morpho/linear-meta-v1.jsonl --probe $<TARGET_FILE:protocol_probe>)
+set(PAPER_V1 ${PROJECT_SOURCE_DIR}/data/protocol_morpho/paper-26578486-v1)
+add_test(NAME Network.MainnetPaperArchive COMMAND ${Python3_EXECUTABLE} -B
+    ${PROJECT_SOURCE_DIR}/tools/check_mainnet_paper.py ${PAPER_V1}/delivery.jsonl
+    --reference ${PAPER_V1}/reference.jsonl --paper ${PAPER_V1}/journal.jsonl.gz --binary $<TARGET_FILE:defi-risk-engine>)
