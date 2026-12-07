@@ -22,7 +22,12 @@ UInt256 usdc(const std::string& value) {
         || fraction.find_first_not_of("0123456789") != std::string::npos)
         throw std::invalid_argument("capital: положительное число USDC, до 6 знаков после точки");
     fraction.resize(6, '0');
-    UInt256 amount(digits + fraction);
+    UInt256 amount;
+    try {
+        amount = UInt256(digits + fraction);
+    } catch (const std::invalid_argument&) {
+        throw std::invalid_argument("capital: диапазон в минимальных единицах USDC от 1 до 2^256−1");
+    }
     if (amount == 0) throw std::invalid_argument("capital: требуется значение > 0");
     return amount;
 }

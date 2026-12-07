@@ -46,7 +46,7 @@ def read_position(rpc, header, pt, user):
     coll = call(POOL, "35ea6a75", [token], 15)
     loan = call(POOL, "35ea6a75", [usdc], 15)
     if coll[8] == 0 or loan[10] == 0:
-        raise ValueError("выбранного резерва PT или USDC нет в Ethereum Core")
+        raise ValueError(f"Рынок aave-v3:{pt} не найден на блоке {int(header['number'],16)}")
     category, = call(POOL, "eddf1b79", [account])
     config, = call(POOL, "4417a583", [account])
     collateral_bit = 1 << (2 * coll[7] + 1)
@@ -290,11 +290,16 @@ def main():
         with sqlite3.connect(path.as_uri() + "?mode=ro", uri=True) as db:
             db.execute("BEGIN")
             meta = dict(db.execute("SELECT name,value FROM aave_meta"))
-            if meta["market"] != pt or meta["chain_id"] != "1" or not meta["version"]:
-                raise ValueError("рынок или версия набора Aave не совпадают")
+            if meta["chain_id"] != "1" or not meta["version"]:
+                raise ValueError("сеть или версия набора Aave не совпадают")
             ordered = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='aave_events'").fetchone()
             query = ("SELECT sequence,record FROM aave_events ORDER BY sequence" if ordered else
                      "SELECT number,snapshot FROM aave_blocks ORDER BY number")
+            if meta["market"] != pt:
+                first = db.execute(query).fetchone()
+                if not first: raise ValueError("Набор Aave пуст")
+                number = json.loads(first[1])["number"]
+                raise ValueError(f"Рынок aave-v3:{pt} не найден на блоке {number}")
             digest = hashlib.sha256()
             count = 0
             for key, record in db.execute(query):
@@ -321,9 +326,7 @@ def main():
                 else:
                     raise ValueError("неизвестный вид события Aave")
         return
-    if args.mode == "paper-trading":
-        raise ValueError("нет проверенных котировок и расходов для открытия виртуальной позиции Aave")
-    account = hex_input(args.account, 20)
+    account = hex_input(args.account, 20) if args.mode == "live" else "0x" + "00" * 20
     rpc = AaveRpc(args.source)
     while True:
         try:
@@ -334,6 +337,17 @@ def main():
             time.sleep(1)
     if chain_id != 1:
         raise ValueError("ожидается Ethereum Core")
+    if args.mode == "paper-trading":
+        head = rpc.read("eth_getBlockByNumber", ["latest", False])
+        pin = dict(blockHash=hex_input(head["hash"], 32), requireCanonical=True)
+        number = int(head["number"], 16)
+        raw = rpc.read("eth_call", [dict(to=POOL, data=calldata("35ea6a75", int(pt, 16))), pin])
+        if not words(raw, 15)[8]:
+            raise ValueError(f"Рынок aave-v3:{pt} не найден на блоке {number}")
+        expiry, = words(rpc.read("eth_call", [dict(to=pt, data="0xe184c9be"), pin]), 1)
+        if expiry <= int(head["timestamp"], 16):
+            raise ValueError(f"Открытие Aave: срок погашения PT {expiry} наступил к блоку {number}")
+        raise ValueError(f"Блок {number}: отсутствуют проверенные котировки и расходы атомарного открытия Aave")
     print("META", "ethereum-mainnet", "-", sep="\t", flush=True)
     for record in stream(rpc, pt, account):
         if isinstance(record, tuple):

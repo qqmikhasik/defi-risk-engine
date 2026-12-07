@@ -131,7 +131,7 @@ def check_settings(binary, examples, directory, environment):
                    ("interval_minutes", "4294967296", "диапазоне")]
         if mode != "live":
             numeric += [("capital", "-1", "положительное"), ("capital", "0", "> 0"),
-                        ("capital", "1.0000001", "до 6")]
+                        ("capital", "1.0000001", "до 6"), ("capital", "1"+"0"*80, "диапазон")]
         for parameter, invalid, reason in numeric:
             expect_error(run_config(binary, run_dir, {**settings, parameter: invalid}, environment),
                          parameter, reason)
@@ -152,6 +152,15 @@ def check_settings(binary, examples, directory, environment):
 
 class MissingMarketNode(EthereumFixture):
     def response(self, method, params):
+        if method == "eth_getStorageAt":
+            self.methods.append(method)
+            return "0x" + "0" * 64
+        if method == "eth_blockNumber":
+            self.methods.append(method)
+            return "0x64"
+        if method == "eth_call" and params[0]["data"][:10] in ("0x0148170e","0x35ea6a75"):
+            self.methods.append(method)
+            return "0x"+"0"*(64 if params[0]["data"][:10]=="0x0148170e" else 15*64)
         if method == "eth_call" and params[0]["data"].startswith("0x2c3c9157"):
             self.methods.append(method)
             return "0x" + "0" * 320
@@ -162,6 +171,11 @@ def check_unknown_markets(binary, examples, directory):
     settings = base_settings(examples)
     bad_backtest = {**settings.pop("backtest"), "market": "absent-market"}
     expect_error(run_config(binary, directory, bad_backtest), "absent-market", "100", "не найден")
+    from aave_cli_test import create_fixture
+    _,dataset=create_fixture(directory)
+    unknown_aave="aave-v3:0x"+"41"*20
+    expect_error(run_config(binary,directory,{"mode":"backtest","capital":"100",
+                 "market":unknown_aave,"dataset":dataset}),unknown_aave,"блоке 1","не найден")
     for mode in ("paper-trading", "live"):
         with MissingMarketNode() as node:
             worker = threading.Thread(target=node.serve_forever)
@@ -172,6 +186,9 @@ def check_unknown_markets(binary, examples, directory):
                 expect_error(run_config(binary, directory, wrong_market),
                              UNKNOWN_MARKET, "100", "не найден")
                 assert "eth_call" in node.methods
+                node.head_polls = 0
+                expect_error(run_config(binary,directory,{**wrong_market,"market":unknown_aave}),
+                             unknown_aave,"блоке 100","не найден")
             finally:
                 node.shutdown()
                 worker.join()

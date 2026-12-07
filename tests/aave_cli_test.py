@@ -108,7 +108,7 @@ def verify_virtual(binary, folder):
     def stable(row, i):
         row.update(pt_price=10**8, maturity=31536000, execution=execution(),
                    implementation=KNOWN[12], revision=12, timestamp=i*86400)
-        row["execution"].update(gas=100000, protocol_fee=20000, slippage=10000)
+        row["execution"].update(gas=100000, protocol_fee=20000)
         for name in ("collateral", "debt", "account_hf", "account_lt", "account_collateral", "account_debt"):
             del row[name]
 

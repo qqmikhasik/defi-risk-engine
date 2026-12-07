@@ -84,6 +84,7 @@ public:
 private:
     std::ostream& output_;
     bool backtest_;
+    bool aave_;
     std::int64_t interval_seconds_;
     std::optional<std::int64_t> previous_status_;
     std::uint64_t processed_blocks_{};
