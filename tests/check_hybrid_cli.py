@@ -12,19 +12,26 @@ import tempfile
 from check_archive_account_cli import archive_header, fixture_environment
 from market_stream import Delivery, records_from_stdin, reply_to_stdout, wire_event
 
-DATA = Path(__file__).resolve().parents[1] / "data/protocol_morpho/hybrid-v1.jsonl"
-ARCHIVE_SHA = "bde30dd26cf4273abb93587ef6e7abf029b0436d8e9b4b3ce87e1829e72e0b03"
+DATA = Path(__file__).resolve().parents[1] / "data/protocol_morpho/hybrid-v2.jsonl"
+ARCHIVE_SHA = "27fb321f9db8e22ddcbd04321d11fd8818a07cb4cd035f7c888a2d4f4f02e819"
 
 
 def snapshots():
     raw = DATA.read_bytes()
     assert hashlib.sha256(raw).hexdigest() == ARCHIVE_SHA
     rows = [json.loads(line) for line in raw.splitlines()]
-    other = DATA.with_name("hybrid-reference-v1.jsonl").read_bytes()
-    assert hashlib.sha256(other).hexdigest() == "200e233a07e86d5558d25971cb4998ae9f509428c31214d42a4092c43ca8258a"
+    other = DATA.with_name("hybrid-reference-v2.jsonl").read_bytes()
+    assert hashlib.sha256(other).hexdigest() == "26786308281a578c206fad8f5a55f8f097d350e210152134d3983431b4f38d30"
     reference = [json.loads(line) for line in other.splitlines()]
     assert len(reference) == len(rows)
-    for row, ref in zip(rows, reference):
+    expected_chain = dict(oracle="0x217d6ddcdb95112c51657f6270e8c079cfdb51f0",
+                          base_feed="0x77ee147391eac11c92817e771860ff4aad265d89",
+                          twap_feed="0x570ea68f11e63a9108514eb73dc4f88232c9e7f6",
+                          pendle_market="0x13285bcbc27f92b47b4edb99d744c07b48c977c0",
+                          linear_feed="0x7cfd3ed001d9d65d4022db4e15c6101db2bbc994",
+                          linear_oracle="0x8e42d93eac7dfef8d061dd18a2acfc839e724309")
+    for row, ref in zip(rows, reference, strict=True):
+        assert all(row[name] == address for name, address in expected_chain.items())
         assert (row["block_number"], row["block_hash"], row["oracle"], row["oracle_price"], row["active_feed"]) == (
             ref["block"], ref["hash"], ref["oracle"], ref["price"], ref["active_feed"])
     return rows
@@ -54,7 +61,7 @@ def serve():
     for request in records_from_stdin():
         op = request[0]
         if op == "META":
-            response = ["META", "archive-ojo-pt-reusd-v1", ARCHIVE_SHA]
+            response = ["META", "archive-ojo-pt-reusd-v2", ARCHIVE_SHA]
         elif op == "INIT":
             response = wire_event(Delivery("start", h, observation=row))
         elif op == "ACCEPT":
@@ -73,7 +80,9 @@ def serve():
 
 def verify(binary):
     rows = snapshots()
-    assert [r["block_number"] for r in rows] == list(range(25_400_000, 26_600_000, 100_000))
+    # В каждый интервал первых 12 точек добавлены восемь внутренних высот.
+    blocks = [25_400_000 + 100_000 * i + j * 100_000 // 9 for i in range(11) for j in range(9)]
+    assert [r["block_number"] for r in rows] == [*blocks, 26_500_000]
     with tempfile.TemporaryDirectory() as scratch:
         directory = Path(scratch)
         environment = fixture_environment(directory, __file__)
