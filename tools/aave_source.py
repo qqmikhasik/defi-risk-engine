@@ -22,6 +22,20 @@ WAD = 10**18
 BPS = 10000
 DISCOUNT_EVENT = "0xe7aeb8a1ea5fad231a3adab20d104ce54d73c54add2b15a9349d60e23ed3b645"
 MAX = 2**256 - 1
+# Проверенная цепочка PT-sUSDe-31JUL2025 в Ethereum Core (FR-RISK-01/02/04).
+SUSDE_JULY = "0x3b3fb9c57858ef816833dc91565efcd85d96f634"
+JULY_ADAPTER = "0x759b9b72700a129cd7ad8e53f9c99cb48fd57105"
+JULY_ADAPTER_SHA = "ccd4af800ef429eabb1dee15d760baab858d7f9c5fbe25a3e3ccb03f6566e6b9"
+
+
+def linear_price(base_price, rate, maturity, timestamp):
+    """FR-RISK-02. PendlePriceCapAdapter округляет сам дисконт и затем итоговую цену."""
+    if min(rate, maturity, timestamp) < 0:
+        raise ValueError("Некорректные параметры PendlePriceCapAdapter")
+    discount = rate * max(maturity - timestamp, 0) // (365 * 86400)
+    if discount > WAD:
+        raise ValueError("Дисконт Aave превышает цену PT")
+    return max(base_price, 0) * (WAD - discount) // WAD
 
 
 def up(a, b):
@@ -65,6 +79,9 @@ def read_position(rpc, header, pt, user):
     debt, = call(address(loan[10]), "70a08231", [account])
     account_data = call(POOL, "bf92857c", [account], 6)
     source = address(call(oracle, "92bf2be0", [token])[0])
+    if token == int(SUSDE_JULY, 16) and source != JULY_ADAPTER:
+        raise ValueError(f"Неизвестный оракул Aave для PT-sUSDe-31JUL2025: {source}")
+    timestamp = int(header["timestamp"], 16)
     optional = {}
     # У произвольного источника может не быть ABI линейного адаптера.
     probe = rpc.read("eth_getCode", [source, pin])
@@ -81,8 +98,22 @@ def read_position(rpc, header, pt, user):
                     raise ValueError("лог изменения ставки не принадлежит адаптеру или блоку")
                 words(event["data"], 2)
             optional = dict(discount_rate_wad=rate, maturity=maturity, discount_updates=len(events))
+    if source == JULY_ADAPTER:
+        if (not optional or token != int(SUSDE_JULY, 16) or
+                hashlib.sha256(bytes.fromhex(probe[2:])).hexdigest() != JULY_ADAPTER_SHA):
+            raise ValueError("Неизвестная реализация оракула PT-sUSDe-31JUL2025")
+        stable = address(call(source, "4ebdc284")[0])  # ASSET_TO_USD_AGGREGATOR
+        proxy = address(call(stable, "4ebdc284")[0])  # PriceCapAdapterStable → Chainlink
+        aggregator = address(call(proxy, "245a7bfc")[0])
+        base_price, = call(stable, "50d25bcd")
+        adapter_price, = call(source, "50d25bcd")
+        if (base_price >= 2**255 or adapter_price != pt_price or
+                linear_price(base_price, rate, maturity, timestamp) != pt_price):
+            raise ValueError("Цена по формуле PendlePriceCapAdapter отличается от оракула Aave")
+        optional.update(price_oracle=oracle, adapter=source, stable=stable, chainlink_proxy=proxy,
+                        chainlink_aggregator=aggregator, stable_price=base_price)
     return dict(**optional, number=int(header["number"], 16), hash=block_hash, parent=hex_input(header["parentHash"], 32),
-                timestamp=int(header["timestamp"], 16), implementation=impl, revision=revision,
+                timestamp=timestamp, implementation=impl, revision=revision,
                 collateral=collateral, debt=debt, pt_price=pt_price, usdc_price=usdc_price,
                 pt_unit=10**((coll[0] >> 48) & 255), debt_unit=10**((loan[0] >> 48) & 255),
                 lt_bps=lt if config & collateral_bit else 0, bonus_bps=bonus,

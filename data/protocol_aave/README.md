@@ -53,3 +53,30 @@ CLI отклоняет открытие.
 ```sh
 python3 -B tests/aave_upgrade_history_test.py --paper-markets-rpc https://eth-mainnet.public.blastapi.io --block 0x1958dfe
 ```
+
+## Цепочка оракула PT-sUSDe-31JUL2025
+
+Для FR-RISK-01/02/04 взяты 100 блоков Ethereum от 22 900 000 до 23 098 000 с шагом 2 000. На 68 блоках PT ещё не погашен, на 32 погашен. Адреса получены по ссылкам контрактов в каждом блоке. Независимый разбор использует проверенный исходный код и ABI компонентов.
+
+| Компонент | Контракт и способ чтения |
+|---|---|
+| Aave PoolAddressesProvider | `0x2f39d218133afab8f2b819b1066c7e434ad94e9e`. Метод `getPriceOracle()` возвращает AaveOracle. |
+| AaveOracle | `0x54586be62e3c3580375ae3723c145253060ca0c2`. Метод `getSourceOfAsset(PT)` возвращает адаптер резерва. |
+| PendlePriceCapAdapter | `0x759b9b72700a129cd7ad8e53f9c99cb48fd57105`. Методы `PENDLE_PRINCIPAL_TOKEN()` и `ASSET_TO_USD_AGGREGATOR()` определяют PT и источник цены. [Проверенный контракт](https://sourcify.dev/server/v2/contract/1/0x759b9b72700a129cd7ad8e53f9c99cb48fd57105?fields=sources,abi) |
+| PriceCapAdapterStable | `0xc26d4a1c46d884cff6de9800b6ae7a8cf48b4ff8`. Метод `ASSET_TO_USD_AGGREGATOR()` возвращает прокси фида USDT/USD. [Проверенный контракт](https://sourcify.dev/server/v2/contract/1/0xc26d4a1c46d884cff6de9800b6ae7a8cf48b4ff8?fields=sources,abi) |
+| Chainlink proxy | `0x3e7d1eab13ad0104d2750b8863b489d65364e32d`. Метод `aggregator()` возвращает обслуживающий контракт. [Прокси USDT/USD](https://etherscan.io/address/0x3e7d1eab13ad0104d2750b8863b489d65364e32d#readContract) |
+| AccessControlledOCR2Aggregator 1.0.0 | `0x0d5f4aadf3fde31bbb55db5f42c080f18ad54df5`. Имя и версию возвращает `typeAndVersion()`. [Контракт агрегатора](https://etherscan.io/address/0x0d5f4aadf3fde31bbb55db5f42c080f18ad54df5#readContract) |
+
+Программа берёт цену базового актива из `PriceCapAdapterStable.latestAnswer()` и применяет дисконт PendlePriceCapAdapter. Ставка на выборке составляет 7,5124% годовых. Сначала контракт округляет вниз произведение ставки WAD и времени до погашения в секундах, делённое на 31 536 000. Затем умножает базовую цену на оставшуюся после дисконта долю и снова округляет вниз. После погашения дисконт равен нулю. На всех 100 блоках результат до минимальной единицы 10⁻⁸ USD совпал с `PendlePriceCapAdapter.latestAnswer()` и `AaveOracle.getAssetPrice(PT)`. Для основной выборки использован Blast. Итоговую цену на тех же канонических хешах отдельно вернули MEV Blocker (81 блок) и dRPC (19). SHA-256 выборки `7603de09826daa3dd86c8740f4a6d9b9040eb13b0aaa87546917e79a198b451b`. [Входы и сверки](pt-susde-july-oracle-v1.jsonl) · [Формула в исходном контракте](https://github.com/aave-dao/aave-price-feeds/blob/main/src/contracts/PendlePriceCapAdapter.sol)
+
+На блоке 22 900 000 рабочий источник Aave прочитал полный путь от реестра до агрегатора и цену по формуле. Ответы MEV Blocker сохранены отдельно, с исходными параметрами eth_call. При подмене цены на одну единицу либо адреса адаптера проверка прекращается. Адрес для чтения балансов имеет нулевые залог и долг. Позиция с положительными балансами проверена отдельной выборкой выше. [Архив ответов](oracle-source-22900000.json) · [Автотест](../../tests/aave_oracle_history_test.py)
+
+```sh
+ctest --test-dir build -R 'Aave.OracleHistory' --output-on-failure
+python3 -B tools/aave_oracle_history.py --rpc https://eth-mainnet.public.blastapi.io \
+  --reference-rpc https://rpc.mevblocker.io --block 22900000
+python3 -B tools/aave_oracle_history.py --rpc https://rpc.mevblocker.io \
+  --capture-source 22900000 > build/aave-raw-22900000.json
+```
+
+Без `--block` команда с двумя RPC проходит все 100 высот. Бесплатный узел может ограничить частоту чтения. Повтор отдельного блока использует тот же хеш и параметры.
