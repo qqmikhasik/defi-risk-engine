@@ -1,0 +1,130 @@
+{
+  "events": 342,
+  "canonical_blocks": 306,
+  "all_canonical_heights_contiguous": true,
+  "first_block": {
+    "number": 26581387,
+    "hash": "0xeac7006eba47c81f644cc97582f5da0883a4450fb86fe05c3b3f12843862d3c9",
+    "parent_hash": "0x257291e09da1c6ffbe4cb9a46e787c6b43aca1fc21c485e6ff28e4f72c4dfdda",
+    "timestamp": 1796683139
+  },
+  "last_block": {
+    "number": 26581692,
+    "hash": "0x1f74e270c80da9e5f7bbd78080f1a12631f01f2a358ca39052453d8180dcf4b3",
+    "parent_hash": "0xcd8d1338c8ddd3bd1279dbeba60f5a682891d7530be6fe3ba734704d5b640cc9",
+    "timestamp": 1796686799
+  },
+  "chain_seconds": 3660,
+  "certified_blocks": 292,
+  "certified_financial_outcomes": 293,
+  "quote_pairs_in_certificates": 7300,
+  "chain_checks": [
+    {
+      "number": 26581388,
+      "hash": "0x20ac0cf7c471d6c0c9c7aa2ca4c8a305e5262981ba34e8206ebaa7efa3eda073",
+      "debt_usdc": "14172659579",
+      "oracle_price": "987004472983257230000000",
+      "gas_usdc": "455375",
+      "upper_ltv": 0.8566409768162694,
+      "early_exit_usdc": "-4271277464",
+      "collateral_pt": "16056044436634082488693",
+      "quote_pairs": 25
+    },
+    {
+      "number": 26581548,
+      "hash": "0x650726f5eb4f6e877da811b4ab980f432da29fc9d628267f765856f6f56f5e2a",
+      "debt_usdc": "14172689030",
+      "oracle_price": "987008125951293760000000",
+      "gas_usdc": "343185",
+      "upper_ltv": 0.8566409768162694,
+      "early_exit_usdc": "-4271197370",
+      "collateral_pt": "16056044436634082488693",
+      "quote_pairs": 25
+    }
+  ],
+  "event_counts": {
+    "end_block/duplicate": 1,
+    "end_block/reduction_infeasible": 276,
+    "interrupted/paused": 19,
+    "end_block/paused": 29,
+    "recovered/reduction_infeasible": 17
+  },
+  "paused_reasons": {
+    "Связь с узлом потеряна": 40,
+    "Узел отстаёт от сети": 4,
+    "Данные программы устарели": 4
+  },
+  "uncertified_block_numbers": [
+    26581387,
+    26581394,
+    26581426,
+    26581650,
+    26581651,
+    26581652,
+    26581653,
+    26581654,
+    26581655,
+    26581656,
+    26581657,
+    26581658,
+    26581687,
+    26581688
+  ],
+  "session": {
+    "elapsed": 3603.5316264700004,
+    "wall_with_gap": 3672.3350541662285,
+    "first": 36.11706312499973,
+    "rc": 0,
+    "events": 342,
+    "decisions": 293,
+    "segments": [
+      {
+        "elapsed": 3162.3575825630005,
+        "first": 36.11706312499973,
+        "rc": 1,
+        "events": 287,
+        "decisions": 260
+      },
+      {
+        "started": "2026-12-07T23:32:50.382167+00:00",
+        "ended": "2026-12-07T23:40:11.556180+00:00",
+        "elapsed": 441.17404390699994,
+        "rc": 0,
+        "sent_sigint": true,
+        "source_prefix_equal": true
+      }
+    ],
+    "continuous_process": false,
+    "interruption_seconds": 68.80342769622803,
+    "source_prefix_sha256": "8277daeb39cb7440a9ceee45358cad831fffbaa8f356098d24ec4c377430cd0c",
+    "canonical_seconds": 3660
+  },
+  "live.gz_sha256": "372d566f82b83ced5b7cc47c4dc462e3dc95a7041db4f76cf14ceecccb036406",
+  "delivery.jsonl_sha256": "4effc4817ddd70644f93c3ce18182a1708b700cd64ac29b5dfe7174c2857a57c",
+  "defi-risk-engine_sha256": "e54e5f93dc566f6165fd3245399cc12b9782917d533c7c256de15e03017ae818",
+  "independently_checked_quote_pairs": 50,
+  "overlapping_release_sessions": {
+    "release-live-new": {
+      "same_economic_fields": [
+        26581643,
+        26581644,
+        26581645,
+        26581646,
+        26581647,
+        26581648,
+        26581649
+      ],
+      "binary_sha256": "250e01c1090bca36ad4d1e10516885a7ecca4dff603ba47a67ed50b45911e4dc"
+    },
+    "release-live-redundant": {
+      "same_economic_fields": [
+        26581659,
+        26581660,
+        26581661,
+        26581663,
+        26581664
+      ],
+      "binary_sha256": "250e01c1090bca36ad4d1e10516885a7ecca4dff603ba47a67ed50b45911e4dc"
+    }
+  }
+}

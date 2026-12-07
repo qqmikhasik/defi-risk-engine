@@ -1,5 +1,6 @@
 """FR-MODE-08/К1. Убийство одного PID CLI на реальном HTTP-транспорте тестовой цепочки."""
 import os
+from morpho_fixture import fixture_binary
 from pathlib import Path
 import signal
 import sqlite3
@@ -18,9 +19,9 @@ def recover(binary, root, directory, baseline, stop):
         thread = threading.Thread(target=node.serve_forever)
         thread.start()
         try:
-            env = fixture_environment(root, directory)
+            env = fixture_environment(root)
             config = paper_config(directory, node)
-            command = [str(binary), "--config", str(config)]
+            command = [fixture_binary(binary), "--config", str(config)]
             with subprocess.Popen(command, cwd=directory, env=env, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, start_new_session=True) as process:
                 try:

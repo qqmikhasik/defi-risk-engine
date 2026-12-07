@@ -112,7 +112,7 @@ def paired_cli(binary, examples, folder):
         assert events and head["settings"]["market"]!=data["backtest"]["settings"]["market"]
 
         # Эталонные решения каждого вида сверяются с фактическими значениями в журнале.
-        environment=transport_environment(directory/"transport")
+        environment=transport_environment()
         fields=base_settings(examples)["live"]
         result=run_config(binary,directory,{**fields,"target":".5","depeg":".1"},
                           {**environment,"DRE_TEST_WIRE_SCENARIO":"recommendations"})

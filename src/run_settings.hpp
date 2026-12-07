@@ -1,7 +1,9 @@
 /// @file
 /// @brief FR-MODE-05. Проверка настроек прогона.
 #pragma once
+#include "history_dates.hpp"
 #include "protocol_uint.hpp"
+#include <optional>
 #include "risk_model.hpp"
 #include <filesystem>
 #include <map>
@@ -20,6 +22,10 @@ struct RunSettings {
     std::string market;  ///< Идентификатор кредитного рынка.
     std::string account;  ///< Адрес наблюдаемого счёта в live.
     std::string rpc;  ///< Адреса источников Ethereum.
+    std::optional<HistoryPeriod> period;  ///< Запрошенный полуоткрытый интервал UTC в backtest.
+    /// Канонические крайние блоки архивного прогона, разрешённые из UTC при загрузке.
+    std::optional<std::pair<std::uint64_t, std::uint64_t>> historical_blocks;
+    bool bulk_history{};  ///< При сетевом сборе разрешена пакетная загрузка цен газа из публичного SQD.
     std::filesystem::path dataset;  ///< Манифест исторического набора.
     std::filesystem::path journal;  ///< Выходной gzip-журнал решений.
     std::filesystem::path recording;  ///< Файл записи или повтора сетевой доставки.

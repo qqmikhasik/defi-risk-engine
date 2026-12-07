@@ -15,6 +15,8 @@ CMakeFiles/
 # Локальные журналы, запись сетевого сеанса и собранный архивный пример
 *.jsonl.gz
 !data/protocol_morpho/paper-26578486-v1/journal.jsonl.gz
+!examples/aave-july-2025/journal.jsonl.gz
+!bench/acceptance-v2/morpho-may-half-hour/decisions.jsonl.gz
 *.recording.jsonl
 /examples/historical-morpho-v1.sqlite
 /examples/historical-morpho-v1.manifest
@@ -28,5 +30,7 @@ __pycache__/
 
 # ПЕРСОНАЛЬНЫЕ ДАННЫЕ — никогда (ПРАВИЛО №1)
 *.csv
+!bench/risk_model_pt_susde_5feb2026.csv
+!bench/acceptance-v2/february-holdout.csv
 *.xlsx
 *.xls

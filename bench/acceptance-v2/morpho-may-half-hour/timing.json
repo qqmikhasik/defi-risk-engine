@@ -1,0 +1,11 @@
+{
+  "started": "2026-12-07T23:15:07.447440+00:00",
+  "source": "empty",
+  "binary_sha256": "13ed30982d634df2e246c41ef360da98cfdc0513c2352545fd3bdfbc07923647",
+  "capture_rc": 0,
+  "capture_wall": 351.2663717960004,
+  "capture_finished": "2026-12-07T23:20:58.713815+00:00",
+  "offline_rc": 0,
+  "offline_wall": 1.920935410000311,
+  "peak_children_kib": 37380
+}

@@ -1,0 +1,38 @@
+{
+  "verified": 25,
+  "first": {
+    "block": 22538643,
+    "hash": "0x1a5f18b0e2e5486a019e9307f083c3af4a37f47aae70daf7bb9037e4fa0b9427",
+    "oracle": 983489484834804542000000,
+    "debt_usdc": 10948889707,
+    "collateral_usdc": 19872794683,
+    "equity_usdc": 8923904976,
+    "health_factor": 1.6607717879667376,
+    "gas_usdc": 13328003,
+    "early_exit_usdc": 8875041869,
+    "hold_usdc": 9105950655
+  },
+  "last": {
+    "block": 22538667,
+    "hash": "0x25344457f48398d463a5a568d84ef4e257a542a47caff1e71582e5251952b696",
+    "oracle": 983490270723356220000000,
+    "debt_usdc": 10948894819,
+    "collateral_usdc": 19872810563,
+    "equity_usdc": 8923915744,
+    "health_factor": 1.6607723396511516,
+    "gas_usdc": 10774848,
+    "early_exit_usdc": 8877605972,
+    "hold_usdc": 9108506392
+  },
+  "actions": {
+    "hold": 25
+  },
+  "opening_costs": {
+    "gas_usdc": "13328003",
+    "slippage_usdc": "4240754",
+    "protocol_fee_usdc": "44618969"
+  },
+  "equity_pnl_usdc": -76084256,
+  "max_drawdown": 0.008455002666666666,
+  "reference_sha256": "712d5137514498ac391a85fbb9edfdd1976943575cc09ba24b74e2aa19117a67"
+}

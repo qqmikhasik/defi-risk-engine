@@ -1,0 +1,23 @@
+{
+  "first": {
+    "number": 26581387,
+    "hash": "0xeac7006eba47c81f644cc97582f5da0883a4450fb86fe05c3b3f12843862d3c9",
+    "parent_hash": "0x257291e09da1c6ffbe4cb9a46e787c6b43aca1fc21c485e6ff28e4f72c4dfdda",
+    "timestamp": 1796683139
+  },
+  "first_hour_block": {
+    "number": 26581687,
+    "hash": "0x7c914f36b433c1fa138212db86b7630482d5f126f180c5c03d878c3f7c107fb8",
+    "parent_hash": "0x6055d2d2b20a6bf56354129ff416fe9355ced747d89232ebab58a9c86eb861c9",
+    "timestamp": 1796686739
+  },
+  "coverage_seconds": 3600,
+  "canonical_blocks": 301,
+  "event_counts": {
+    "end_block/duplicate": 1,
+    "end_block/reduction_infeasible": 273,
+    "interrupted/paused": 19,
+    "end_block/paused": 27,
+    "recovered/reduction_infeasible": 16
+  }
+}

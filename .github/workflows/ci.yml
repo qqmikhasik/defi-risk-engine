@@ -18,6 +18,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+      - name: Установка библиотек для сборки C++
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends libcurl4-openssl-dev libsqlite3-dev libssl-dev zlib1g-dev
       - name: Конфигурация
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DDRE_WARNINGS_AS_ERRORS=ON
       - name: Сборка
@@ -31,6 +35,34 @@ jobs:
       - name: Бенчмарк
         run: ./build/bench/morpho_position_bench
 
+  docker:
+    name: Docker Linux amd64
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Сборка образа из Dockerfile
+        run: docker build --platform linux/amd64 --tag defi-risk-engine:ci .
+      - name: Проверка установленных примеров без сети
+        run: |
+          set -euo pipefail
+          image=defi-risk-engine:ci
+          dir="$RUNNER_TEMP/defi-risk-demo"
+          mkdir "$dir"
+          docker run --rm --network none "$image" --help
+          docker run --rm --network none --entrypoint cat "$image" /usr/local/share/defi-risk-engine/examples/morpho-history.conf | cmp examples/morpho-history.conf -
+          for config in control.conf morpho-replay.conf aave-july-2025/backtest.conf; do
+            output=$(basename "$config" .conf)
+            docker run --rm --network none --read-only --user "$(id -u):$(id -g)" \
+              --mount "type=bind,source=$dir,target=/work" "$image" \
+              --config "/usr/local/share/defi-risk-engine/examples/$config" > "$dir/$output.out"
+          done
+          python3 tools/check_report.py "$dir/decisions.jsonl.gz" "$dir/control.out"
+          python3 tools/check_report.py "$dir/morpho-replay.jsonl.gz" "$dir/morpho-replay.out"
+          cmp "$dir/run.jsonl.gz" examples/aave-july-2025/journal.jsonl.gz
+          cmp "$dir/backtest.out" examples/aave-july-2025/report.txt
+
   risk-profile:
     name: Проверка точности и времени на одном процессоре
     if: >-
@@ -42,6 +74,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Установка библиотек для сборки C++
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends libcurl4-openssl-dev libsqlite3-dev libssl-dev zlib1g-dev
       - name: Подготовка измерений
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DDRE_WARNINGS_AS_ERRORS=ON

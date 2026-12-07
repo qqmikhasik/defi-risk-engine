@@ -25,16 +25,7 @@
 #include <string_view>
 #include <utility>
 
-#include <poll.h>
-#include <sys/socket.h>
-#include <sys/prctl.h>
-#include <sys/wait.h>
-#include <unistd.h>
-
-#ifndef DRE_MARKET_STREAM_PATH
-/// Путь к сетевому источнику для сборки без определения CMake.
-#define DRE_MARKET_STREAM_PATH "tools/market_stream.py"
-#endif
+#include "morpho_stream.hpp"
 
 namespace defi_risk {
 namespace {
@@ -46,7 +37,7 @@ const UInt256 kWad(1000000000000000000ULL);
 constexpr std::int64_t kCalibrationSeconds = 14 * 24 * 60 * 60;
 constexpr std::int64_t kYear = 365 * 24 * 60 * 60;
 
-class Stopped {};
+using Stopped = MorphoStopped;
 
 std::vector<std::string> split(std::string_view input, char separator) {
     std::vector<std::string> result;
@@ -59,149 +50,6 @@ std::vector<std::string> split(std::string_view input, char separator) {
         input.remove_prefix(boundary + 1);
     }
 }
-
-class Process {
-public:
-    Process(const std::filesystem::path& recording, bool replay, const std::filesystem::path& journal, int lease) {
-        const std::string script = DRE_MARKET_STREAM_PATH;
-        const std::string path = recording.string();
-        const auto checkpoint = journal.string() + ".source.sqlite";
-        const auto fd = std::to_string(lease);
-        const auto owner = getpid();
-        int channel[2];
-        if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, channel) != 0) {
-            throw std::runtime_error("Не удалось открыть канал источника Ethereum");
-        }
-        child_ = fork();
-        if (child_ == 0) {
-            if (prctl(PR_SET_PDEATHSIG, SIGTERM) < 0 || getppid() != owner) _exit(127);
-            ::close(channel[0]);
-            if (::dup2(channel[1], STDIN_FILENO) == -1 ||
-                ::dup2(channel[1], STDOUT_FILENO) == -1) {
-                _exit(127);
-            }
-            ::close(channel[1]);
-            if (replay) {
-                execlp("python3", "python3", "-B", script.c_str(), "--replay", path.c_str(), nullptr);
-            } else if (path.empty()) {
-                execlp("python3", "python3", "-B", script.c_str(), "--checkpoint", checkpoint.c_str(), "--lease-fd", fd.c_str(), nullptr);
-            } else {
-                execlp("python3", "python3", "-B", script.c_str(), "--record", path.c_str(),
-                       "--checkpoint", checkpoint.c_str(), "--lease-fd", fd.c_str(), nullptr);
-            }
-            _exit(127);
-        }
-        ::close(channel[1]);
-        if (child_ == -1) {
-            ::close(channel[0]);
-            throw std::runtime_error("Не удалось запустить источник Ethereum");
-        }
-        channel_ = channel[0];
-    }
-
-    ~Process() { stop(); }
-
-    void stop() {
-        if (child_ <= 0) return;
-        ::shutdown(channel_, SHUT_WR);
-        // При остановке между запросами источник сначала получает EOF и дописывает SHA-256.
-        for (int attempt = 0; attempt < 15; ++attempt) {
-            const auto done = ::waitpid(child_, nullptr, WNOHANG);
-            if (done == child_ || (done < 0 && errno == ECHILD)) {
-                ::close(channel_);
-                child_ = -1;
-                return;
-            }
-            ::poll(nullptr, 0, 20);
-        }
-        ::kill(child_, SIGTERM);
-        ::close(channel_);
-        while (::waitpid(child_, nullptr, 0) < 0 && errno == EINTR) {}
-        child_ = -1;
-    }
-
-    void finish() {
-        // После ответа на последний запрос дочерний процесс ждёт строку или EOF.
-        // Дожидаемся закрытия файла записи до того, как CLI сообщит об успехе.
-        ::shutdown(channel_, SHUT_WR);
-        int status{};
-        pid_t done;
-        do { done = ::waitpid(child_, &status, 0); } while (done < 0 && errno == EINTR);
-        ::close(channel_);
-        channel_ = -1;
-        child_ = -1;
-        if (done < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
-            throw std::runtime_error("Источник Ethereum не подтвердил завершение записи");
-    }
-
-    Process(const Process&) = delete;
-    Process& operator=(const Process&) = delete;
-
-    std::vector<std::string> request(const std::vector<std::string>& words, bool stoppable = true) {
-        std::string message;
-        for (const auto& word : words) {
-            if (word.find_first_of("\t\r\n") != std::string::npos) {
-                throw std::invalid_argument("В запросе источника обнаружен разделитель строки");
-            }
-            if (!message.empty()) {
-                message += '\t';
-            }
-            message += word;
-        }
-        message += '\n';
-        std::size_t offset = 0;
-        while (offset < message.size()) {
-            const auto wrote = ::send(channel_, message.data() + offset, message.size() - offset,
-                                      MSG_NOSIGNAL);
-            if (wrote > 0) {
-                offset += static_cast<std::size_t>(wrote);
-            } else if (wrote == 0 || errno != EINTR) {
-                throw std::runtime_error("Не удалось передать запрос источнику Ethereum");
-            }
-        }
-        return split(read_line(stoppable), '\t');
-    }
-
-private:
-    std::string read_line(bool stoppable) {
-        for (;;) {
-            const auto boundary = buffer_.find('\n');
-            if (boundary != std::string::npos) {
-                std::string line = buffer_.substr(0, boundary);
-                buffer_.erase(0, boundary + 1);
-                return line;
-            }
-            if (stoppable && stop_requested()) {
-                throw Stopped{};
-            }
-            pollfd waiting{channel_, POLLIN, 0};
-            const int ready = ::poll(&waiting, 1, 100);
-            if (ready == 0 || (ready == -1 && errno == EINTR)) {
-                continue;
-            }
-            if (ready == -1) {
-                throw std::runtime_error("Не удалось дождаться ответа источника Ethereum");
-            }
-            char incoming[2048];
-            const auto count = ::recv(channel_, incoming, sizeof(incoming), 0);
-            if (count > 0) {
-                buffer_.append(incoming, static_cast<std::size_t>(count));
-                if (buffer_.size() > 1'048'576) {
-                    throw std::runtime_error("Ответ источника Ethereum слишком велик");
-                }
-            } else if (count == 0 || errno != EINTR) {
-                if (stoppable && stop_requested()) {
-                    throw Stopped{};
-                }
-                throw std::runtime_error("Источник Ethereum завершился без ответа");
-            }
-        }
-    }
-
-    int channel_{-1};
-    pid_t child_{-1};
-    std::string buffer_;
-};
 
 template<class Integer>
 Integer integer(std::string_view value) {
@@ -428,10 +276,14 @@ Position read_live_position(const Snapshot& snapshot) {
 
 class NetworkSource final : public EventSource {
 public:
-    NetworkSource(const RunSettings& settings, bool replay, int lease)
-        : wire_(settings.recording, replay, settings.journal, lease), live_(settings.mode == "live") {
+    NetworkSource(const RunSettings& settings, bool replay, int lease, const MorphoRange* range)
+        : wire_(settings.recording, replay, settings.journal, lease, range), live_(settings.mode == "live") {
         std::vector<std::string> init{"INIT"};
-        const auto provenance = wire_.request({"META"});
+        auto provenance = wire_.request({"META"});
+        if(!provenance.empty() && provenance.back()=="native-sale-batch"){
+            batch_sales_ = true;
+            provenance.pop_back();
+        }
         checkpoint = !replay && provenance.size() == 4 && provenance[3] == "checkpoint";
         if ((!checkpoint && provenance.size() != 3) || provenance.front() != "META" ||
             (replay && (provenance[1] == kMissing || provenance[2] == kMissing))) {
@@ -450,7 +302,7 @@ public:
             init.push_back(settings.mode);
             init.push_back(settings.market);
             init.push_back(settings.account.empty() ? "-" : settings.account);
-            const auto urls = split(settings.rpc, ',');
+            const auto urls = range ? std::vector<std::string>{} : split(settings.rpc, ',');
             for (const auto& url : urls) {
                 if (!std::string_view(url).starts_with("https://") &&
                     !std::string_view(url).starts_with("http://")) {
@@ -492,6 +344,7 @@ public:
                                         initial.oracle_address + " на блоке " +
                                         std::to_string(start.number));
         }
+        if (range) finalized_tip_ = start.hash;
         snapshots_.emplace(start.hash, std::move(initial));
     }
 
@@ -508,6 +361,13 @@ public:
         event.sequence = ++sequence_;
         event.kind = event_kind(row[1]);
         event.block = block(row, 2);
+        if (finalized_tip_ && *finalized_tip_ != event.block.hash) {
+            // Следующий финализированный блок использует свой снимок. Котировки прошлых
+            // блоков обслуживает MorphoStream, отдельно от текущего расчёта позиции.
+            snapshots_.clear();
+            trade_blocks_.clear();
+            finalized_tip_ = event.block.hash;
+        }
         event.issue = data_issue(row[6]);
         if (row[7] != kMissing) {
             event.common_ancestor = row[7];
@@ -572,6 +432,17 @@ public:
         return HistoricalQuote{block(response, 1), UInt256(response[5]), UInt256(response[6])};
     }
 
+    bool supports_sale_batch() const override { return batch_sales_; }
+    std::vector<std::optional<UInt256>> sale_proceeds_batch(const BlockRef& block,const std::vector<UInt256>& amounts) override {
+        std::vector<std::string> words{"SALE_BATCH",block.hash};
+        for(const auto& a:amounts)words.push_back(a.str());
+        const auto reply=wire_.request(words);
+        if(reply.size()!=amounts.size()+1 || reply.front()!="SALE_BATCH")
+            throw std::invalid_argument("Неполный ответ пакетной котировки");
+        std::vector<std::optional<UInt256>> result;
+        for(std::size_t i=1;i<reply.size();++i)result.push_back(optional_amount(reply[i]));
+        return result;
+    }
     void finish() { if (stop_requested()) wire_.stop(); else wire_.finish(); }
 
     void accept() {
@@ -674,12 +545,14 @@ public:
     std::string digest;
 
 private:
-    Process wire_;
+    MorphoStream wire_;
     bool live_;
+    bool batch_sales_{};
     std::uint64_t sequence_{};
 
     std::map<std::string, Snapshot> snapshots_;
     std::set<std::string> trade_blocks_;
+    std::optional<std::string> finalized_tip_;
     std::optional<std::int64_t> forecast_at_;
     std::optional<TwapRiskResult> last_forecast_;
 };
@@ -689,13 +562,13 @@ bool same_path(const std::filesystem::path& lhs, const std::filesystem::path& rh
            std::filesystem::weakly_canonical(lhs) == std::filesystem::weakly_canonical(rhs);
 }
 
-int run_market(const RunSettings& settings, bool replay) {
+int run_market(const RunSettings& settings, bool replay, const MorphoRange* range = nullptr) {
     if (same_path(settings.recording, settings.journal)) {
         throw std::invalid_argument("Пути записи доставки и журнала должны различаться");
     }
-    SourceLease lease(replay ? "" : settings.journal.string() + ".source.sqlite");
-    NetworkSource source(settings, replay, lease.fd());
-    const auto& initial = *source.observation(source.start);
+    SourceLease lease(replay || range ? "" : settings.journal.string() + ".source.sqlite");
+    NetworkSource source(settings, replay, lease.fd(), range);
+    const auto initial = *source.observation(source.start);
     if ((initial.oracle_type == "linear" || initial.oracle_type == "synthetic-linear") &&
         !settings.has_depeg) {
         throw std::invalid_argument("depeg: обязательный параметр линейного оракула Morpho");
@@ -727,7 +600,7 @@ int run_market(const RunSettings& settings, bool replay) {
     if (source.version == kSyntheticPaperSource) {
         context.network = "synthetic";
     }
-    context.provenance = source.version == kSyntheticPaperSource
+    context.provenance = range ? "historical_morpho" : source.version == kSyntheticPaperSource
         ? "synthetic_paper_fixture" : replay ? "recorded_delivery" : "ethereum_rpc";
     context.start_block = source.start;
     if (initial.uses_twap()) context.calibration_days = kCalibrationSeconds / 86400;
@@ -783,7 +656,7 @@ int run_market(const RunSettings& settings, bool replay) {
         }
         return market_risk(source, *observation->risk, *observation->expiry, settings, current,
                            event, exit, observed_forecast);
-    }, position, source.start);
+    }, position, range ? std::nullopt : std::optional<BlockRef>(source.start), range != nullptr);
 
     bool natural_end=false;
     while (!stop_requested()) {
@@ -844,11 +717,11 @@ int run_market(const RunSettings& settings, bool replay) {
         journal.append(result, oracle_value);
         if (!restored) console.append(result);
         std::cout << std::flush;
-        if (!replay && settings.mode == "paper-trading" && !result.position.open) {
+        if (!replay && !range && settings.mode == "paper-trading" && !result.position.open) {
             break;
         }
     }
-    if (replay && natural_end) {
+    if ((replay || range) && natural_end) {
         if (const auto last=engine.finish()) {
             const bool restored = journal.restoring();
             journal.append(*last);
@@ -879,6 +752,13 @@ int replay_recording(const RunSettings& settings) {
     } catch (const Stopped&) {
         return 0;
     }
+}
+
+int run_morpho_history(const RunSettings& settings, EthereumRpc& rpc, std::uint64_t first, std::uint64_t last,
+                       const std::string& version, const std::string& digest) {
+    if (last < first) throw std::invalid_argument("Перевёрнутый диапазон истории Morpho");
+    MorphoRange range{&rpc, first, last, version, digest};
+    try {return run_market(settings, false, &range);} catch (const MorphoStopped&) {return 0;}
 }
 
 }  // namespace defi_risk

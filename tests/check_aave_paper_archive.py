@@ -73,7 +73,11 @@ class Handler(BaseHTTPRequestHandler):
             except Exception as error:
                 self.server.errors.append(str(error))
                 return dict(jsonrpc="2.0",id=req["id"],error={"code":-32000,"message":str(error)})
-        answer = [reply(req) for req in msg] if isinstance(msg,list) else reply(msg)
+        if isinstance(msg, list) and getattr(self.server, "single_only", False):
+            self.server.batch_refusals += 1
+            answer = dict(jsonrpc="2.0", id=None, error=dict(code=-32600, message="Batch disabled"))
+        else:
+            answer = [reply(req) for req in msg] if isinstance(msg, list) else reply(msg)
         encoded = json.dumps(answer).encode()
         self.send_response(200)
         self.send_header("Content-Length",str(len(encoded)))

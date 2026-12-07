@@ -139,6 +139,11 @@ public:
 
     /// @brief Котировка или выкуп для запрошенных блока, направления и объёма.
     virtual QuoteResponse quote(const QuoteRequest& request) = 0;
+    /// Источник возвращает точные выручки обеих ног в одном пакете, включая издержки обмена в цене.
+    virtual bool supports_sale_batch() const { return false; }
+    /// Котировки в порядке входных объёмов PT на одном каноническом блоке.
+    virtual std::vector<std::optional<UInt256>> sale_proceeds_batch(
+        const BlockRef&, const std::vector<UInt256>&) { return {}; }
 
     /// @brief Последняя котировка принятой ветви для запрошенного направления и объёма.
     virtual std::optional<HistoricalQuote> previous_quote(const QuoteRequest& request) = 0;
@@ -194,6 +199,7 @@ struct RiskAssessment {
     std::optional<std::int64_t> switch_seconds_left{};  ///< Оставшееся время таймера.
     bool probability_available{true};  ///< Количественная вероятностная модель применима.
     std::optional<unsigned> increase_limit_bps{};  ///< Предел LTV, при превышении которого заём недоступен.
+    bool reduction_infeasible{};  ///< Котировки исключают любой объём продажи, достигающий цели.
 };
 
 /// @brief Расчёт риска для актуальной позиции и данных, доступных на данном событии.
@@ -336,6 +342,7 @@ enum class EventStatus {
     paused,           ///< Решение приостановлено из-за качества данных.
     deferred,         ///< Для решения ожидается конец блока.
     rolled_back,      ///< Отменена отброшенная ветвь.
+    reduction_infeasible,  ///< Полные данные доказывают, что выручки недостаточно для снижения LTV к цели.
     stream_ended,     ///< Вход закончился с ожидающим приказом.
 };
 
@@ -378,8 +385,10 @@ using StopRequested = std::function<bool()>;
 class EventEngine {
 public:
     /// @brief Создаёт цикл на заданном исходном состоянии и, если известен, блоке снимка.
+    /// В финализированной истории хранит последнюю контрольную точку и отвергает реорганизации.
     EventEngine(EventSource& source, Execution& execution, RiskEvaluator evaluate,
-                Position initial, std::optional<BlockRef> initial_block = std::nullopt);
+                Position initial, std::optional<BlockRef> initial_block = std::nullopt,
+                bool finalized_history = false);
 
     /// @brief Обрабатывает одну запись и возвращает её результат.
     EventResult process(const Event& event);
@@ -427,6 +436,7 @@ private:
     State state_;
     std::optional<BlockProgress> active_;
     std::vector<Checkpoint> checkpoints_;
+    bool finalized_history_;  ///< Источник уже проверил финальность и последовательность блоков.
     bool continuity_known_{true};
     bool finished_{false};
 };

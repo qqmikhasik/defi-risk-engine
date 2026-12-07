@@ -6,7 +6,6 @@ import gzip
 import hashlib
 import json
 import os
-import shlex
 import sys
 import subprocess
 import tempfile
@@ -76,13 +75,17 @@ def collect(recording, rpc_url):
         return list(pool.map(lambda item: fetch_sample(Rpc(rpc_url), item), sample))
 
 
-def verify(paper, replay, reference, recording):
+def verify(paper, replay, reference, recording, *, archived_paper=False):
     lines = recording.read_bytes().splitlines(keepends=True)
     if json.loads(lines[-1]) != {"sha256": hashlib.sha256(b"".join(lines[:-1])).hexdigest()}:
         raise ValueError("Неверная контрольная сумма записи RPC")
     head, events = read_journal(paper)
     repeat, second = read_journal(replay)
-    assert second == events and head["initial_position"] == repeat["initial_position"]
+    if archived_paper:
+        compare_original(events, second)
+    else:
+        assert second == events
+    assert head["initial_position"] == repeat["initial_position"]
     assert head["opening_costs"] == repeat["opening_costs"]
     blocks = [e for e in events if e["kind"] == "end_block"]
     chain = [head["start_block"]] + [e["block"] for e in blocks]
@@ -151,7 +154,7 @@ def compare_original(original, current):
         assert left == right, (left["sequence"], [k for k in left if left[k] != right.get(k)])
 
 
-def verify_archived_binary(binary, recording, reference, journal):
+def verify_archived_binary(binary, recording, reference, journal, fixture_binary=None):
     """Штатный CLI повторяет сохранённую доставку в пустом каталоге."""
     with tempfile.TemporaryDirectory() as work:
         directory = Path(work)
@@ -161,19 +164,18 @@ def verify_archived_binary(binary, recording, reference, journal):
                           f"recording={recording.resolve()}\njournal={replay}\n", encoding="utf-8")
         subprocess.run([str(binary.resolve()), "--config", str(config)], cwd=work, check=True,
                        stdout=subprocess.DEVNULL)
+        values = [json.loads(line) for line in reference.read_bytes().splitlines()]
+        if fixture_binary is None:
+            verify(journal, replay, values, recording, archived_paper=True)
+            return
         paper_copy = directory / "paper-copy.jsonl.gz"
         config.write_text(f"mode=paper-trading\nmarket={MARKET_ID}\ncapital=100\ntarget=0.5\ndepeg=0.05\n"
                           f"rpc=http://captured.invalid\njournal={paper_copy}\n", encoding="utf-8")
-        wrapper = directory / "python3"
-        wrapper.write_text("#!/bin/sh\nexec " + shlex.quote(sys.executable) + " -B " +
-                           shlex.quote(str(Path(__file__).resolve())) + " --captured-source\n")
-        wrapper.chmod(0o755)
-        env = {**os.environ, "PATH": str(directory) + os.pathsep + os.environ["PATH"],
-               "DRE_ACCEPTANCE_RECORDING": str(recording.resolve())}
-        subprocess.run([str(binary.resolve()), "--config", str(config)], cwd=work, check=True,
+        env = {**os.environ, "DRE_FIXTURE_SOURCE": str(Path(__file__).resolve()),
+               "DRE_FIXTURE_FLAG": "--captured-source", "DRE_ACCEPTANCE_RECORDING": str(recording.resolve())}
+        subprocess.run([str(fixture_binary.resolve()), "--config", str(config)], cwd=work, check=True,
                        stdout=subprocess.DEVNULL, env=env)
         compare_original(read_journal(journal)[1], read_journal(paper_copy)[1])
-        values = [json.loads(line) for line in reference.read_bytes().splitlines()]
         verify(paper_copy, replay, values, recording)
 
 
@@ -188,12 +190,13 @@ if __name__ == "__main__":
     parser.add_argument("--paper", type=Path)
     parser.add_argument("--replay", type=Path)
     parser.add_argument("--binary", type=Path)
+    parser.add_argument("--fixture-binary", type=Path, help="Дополнительная сверка paper с тестовым источником")
     opts = parser.parse_args()
     if opts.rpc:
         for row in collect(opts.recording, opts.rpc):
             print(json.dumps(row, separators=(",", ":"), sort_keys=True))
     elif opts.binary and opts.reference and opts.paper:
-        verify_archived_binary(opts.binary, opts.recording, opts.reference, opts.paper)
+        verify_archived_binary(opts.binary, opts.recording, opts.reference, opts.paper, opts.fixture_binary)
     elif opts.reference and opts.paper and opts.replay:
         values = [json.loads(line) for line in opts.reference.read_bytes().splitlines()]
         verify(opts.paper, opts.replay, values, opts.recording)

@@ -1,0 +1,68 @@
+{
+  "input_header_schema": 1,
+  "derived_header_schema": 2,
+  "frames_bytes_identical": true,
+  "frames_sha256": "d7a637241abb16b91eb45274da78bddc42750b1399c7ea726a55611f207909cf",
+  "events": 342,
+  "compared_fields": [
+    "block",
+    "common_ancestor",
+    "created_order",
+    "cumulative_costs",
+    "decision",
+    "exit_quote",
+    "invalidated",
+    "issue",
+    "kind",
+    "log_index",
+    "observed_log_implied_rate_wad",
+    "observed_oracle_price",
+    "observed_risk",
+    "operations",
+    "oracle_collateral_usdc",
+    "pending_order",
+    "position",
+    "reason",
+    "recommendation",
+    "sequence",
+    "status",
+    "type",
+    "unavailable_leg"
+  ],
+  "differences": {},
+  "extra_fields": [],
+  "network_disabled": true,
+  "reports": [
+    {
+      "type": "report",
+      "annual_return": null,
+      "max_drawdown": 0,
+      "infeasible_reductions": 293,
+      "rebalances": 0,
+      "liquidations": 0,
+      "costs": {
+        "protocol_fee_usdc": "0",
+        "gas_usdc": "0",
+        "slippage_usdc": "0"
+      },
+      "final_equity_usdc": "1674783586",
+      "fallbacks": []
+    },
+    {
+      "type": "report",
+      "annual_return": null,
+      "max_drawdown": 0,
+      "infeasible_reductions": 293,
+      "rebalances": 0,
+      "liquidations": 0,
+      "costs": {
+        "protocol_fee_usdc": "0",
+        "gas_usdc": "0",
+        "slippage_usdc": "0"
+      },
+      "final_equity_usdc": "1674783586",
+      "fallbacks": []
+    }
+  ],
+  "all_economic_fields_equal": true
+}

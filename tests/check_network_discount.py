@@ -6,7 +6,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
-import shlex
+from morpho_fixture import environment as fixture_env
 import sys
 import tempfile
 import threading
@@ -124,15 +124,7 @@ def source(options):
 def exercise(binary, missing_leg):
     with tempfile.TemporaryDirectory() as temp, FixtureRPC(missing_leg) as node:
         directory = Path(temp)
-        shim = directory / "python3"
-        python = shlex.quote(sys.executable)
-        fixture = shlex.quote(str(Path(__file__).resolve()))
-        real = shlex.quote(str(ROOT / "tools/market_stream.py"))
-        shim.write_text(f'#!/bin/sh\nif [ "$2" = {real} ] && [ "$3" = "--record" ]; then\n'
-                        f'    shift 2\n    exec {python} -B {fixture} --source "$@"\nfi\nexec {python} "$@"\n')
-        shim.chmod(0o700)
-        env = {**os.environ, "PATH": str(directory) + os.pathsep + os.environ.get("PATH", ""),
-               "DRE_MISSING_LEG": missing_leg}
+        env = {**fixture_env(__file__, "--source", recording=True), "DRE_MISSING_LEG": missing_leg}
         worker = threading.Thread(target=node.serve_forever, daemon=True)
         worker.start()
         common = f"market={FIXTURE_ID}\ncapital=1000\ntarget=.5\ndepeg=.1\nrecording=paper.jsonl\n"

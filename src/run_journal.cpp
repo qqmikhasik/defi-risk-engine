@@ -77,6 +77,14 @@ std::string decimal(double number) {
     return {buffer, end};
 }
 
+std::string usdc(std::string micro) {
+    const bool negative = micro.starts_with('-');
+    if (negative) micro.erase(0, 1);
+    if (micro.size() < 7) micro.insert(0, 7 - micro.size(), '0');
+    micro.insert(micro.size() - 6, 1, '.');
+    return negative ? "-" + micro : micro;
+}
+
 std::string amount(const UInt256& value) {
     return json_string(value.str());
 }
@@ -139,6 +147,7 @@ std::string_view status_name(EventStatus status) {
         case EventStatus::applied: return "applied";
         case EventStatus::duplicate: return "duplicate";
         case EventStatus::paused: return "paused";
+        case EventStatus::reduction_infeasible: return "reduction_infeasible";
         case EventStatus::deferred: return "deferred";
         case EventStatus::rolled_back: return "rolled_back";
         case EventStatus::stream_ended: return "stream_ended";
@@ -513,13 +522,14 @@ struct ReportRow {
     std::uint64_t liquidations{};
     Costs costs;
     std::vector<ReportFallback> fallbacks;
+    bool infeasible{};
 };
 
 ReportRow make_report_row(const EventResult& result, const std::optional<UInt256>& value) {
     const auto& block = result.event.block;
     ReportRow row{result.event.sequence, block.timestamp,
                   is_capital_observation(result) ? equity(result.position, value) : std::nullopt,
-                  0, 0, {}, {}};
+                  0, 0, {}, {}, result.status==EventStatus::reduction_infeasible};
     for (const auto& operation : result.operations) {
         if (operation.kind == OperationKind::liquidation) {
             ++row.liquidations;
@@ -607,7 +617,8 @@ void print_values(std::ostream& output, const Decision& decision) {
 struct RunJournal::Impl {
     Impl(const RunSettings& settings, const JournalContext& context, bool resumable)
         : file(resumable ? nullptr : gzopen(settings.journal.string().c_str(), "wb")),
-          capital(std::stold(settings.capital.str())), start(context.start_block.timestamp),
+          expected_blocks(settings.historical_blocks), starting_amount(settings.capital.str()),
+          capital(std::stold(starting_amount)), start(context.start_block.timestamp),
           opening_costs(context.opening_costs),
           initial_equity(equity(context.initial_position,
                                 context.initial_oracle_value_of_collateral)) {
@@ -619,8 +630,34 @@ struct RunJournal::Impl {
         }
     }
 
+    void observe_coverage(const EventResult& result) {
+        if (!expected_blocks || result.status == EventStatus::stream_ended) return;
+        if (result.decision && result.status!=EventStatus::reduction_infeasible) ++decisions;
+        if (result.event.kind != EventKind::end_block) return;
+        const auto& block = result.event.block;
+        if (block.number < expected_blocks->first || block.number > expected_blocks->second ||
+            block.number - expected_blocks->first != covered ||
+            (covered && previous_hash != block.parent_hash))
+            throw std::invalid_argument("Неполная последовательность решений на блоке " + std::to_string(block.number));
+        const bool observed_stale_feed = result.status == EventStatus::paused &&
+                                         result.event.issue == DataIssue::stale_oracle_feed;
+        if (result.status != EventStatus::applied && result.status != EventStatus::reduction_infeasible &&
+            !observed_stale_feed)
+            throw std::invalid_argument("Нельзя подтвердить решение на блоке " + std::to_string(block.number) +
+                                        ": " + result.reason);
+        previous_hash = block.hash;
+        ++covered;
+    }
+
     RunReport report() const {
         RunReport result;
+        if (expected_blocks) {
+            if (covered != expected_blocks->second - expected_blocks->first + 1)
+                throw std::invalid_argument("Прогон закончился до последнего блока выбранного периода");
+            result.covered_blocks = covered;
+            result.decisions = decisions;
+            result.starting_equity = starting_amount;
+        }
         result.costs = opening_costs;
         auto peak = capital;
         long double max_drawdown = 0;
@@ -644,6 +681,7 @@ struct RunJournal::Impl {
             }
             mark(row.marked_equity, row.timestamp);
             result.costs = total_cost(result.costs, row.costs);
+            result.infeasible_reductions += row.infeasible;
             result.rebalances += row.rebalances;
             result.liquidations += row.liquidations;
             result.fallbacks.insert(result.fallbacks.end(), row.fallbacks.begin(), row.fallbacks.end());
@@ -652,6 +690,8 @@ struct RunJournal::Impl {
         if (peak > 0) {
             result.max_drawdown = static_cast<double>(max_drawdown);
         }
+        if (expected_blocks && result.final_equity && capital > 0)
+            result.period_return = static_cast<double>(std::stold(*result.final_equity) / capital - 1);
         if (result.final_equity && capital > 0 && final_timestamp > start) {
             const long double final_value = std::stold(*result.final_equity);
             if (final_value >= 0) {
@@ -669,6 +709,11 @@ struct RunJournal::Impl {
 
     std::unique_ptr<gzFile_s, GzipCloser> file;
     std::unique_ptr<CheckpointJournal> checkpoint;
+    std::optional<std::pair<std::uint64_t, std::uint64_t>> expected_blocks;
+    std::string starting_amount;
+    std::string previous_hash;
+    std::uint64_t covered{};
+    std::uint64_t decisions{};
     long double capital;
     std::int64_t start;
     Costs opening_costs;
@@ -691,6 +736,7 @@ void RunJournal::append(const EventResult& result, const std::optional<UInt256>&
     if (impl_->completed_report || (!impl_->file && !impl_->checkpoint)) {
         throw std::invalid_argument("Журнал уже закрыт");
     }
+    impl_->observe_coverage(result);
     auto row = make_report_row(result, value);
     const auto line = encode_record(result, value);
     if (impl_->checkpoint) impl_->checkpoint->append(line);
@@ -714,8 +760,15 @@ RunReport RunJournal::finish() {
 void write_report(std::ostream& output, const RunReport& report) {
     JsonObject json;
     json.add("type", "\"report\"");
+    if (report.starting_equity) {
+        json.add("starting_equity_usdc", json_string(*report.starting_equity));
+        json.add("period_return", report.period_return ? decimal(*report.period_return) : "null");
+        json.add("covered_blocks", std::to_string(report.covered_blocks));
+        json.add("decisions", std::to_string(report.decisions));
+    }
     json.add("annual_return", report.annual_return ? decimal(*report.annual_return) : "null");
     json.add("max_drawdown", report.max_drawdown ? decimal(*report.max_drawdown) : "null");
+    if (report.infeasible_reductions) json.add("infeasible_reductions",std::to_string(report.infeasible_reductions));
     json.add("rebalances", std::to_string(report.rebalances));
     json.add("liquidations", std::to_string(report.liquidations));
     json.add("costs", encode_costs(report.costs));
@@ -725,7 +778,7 @@ void write_report(std::ostream& output, const RunReport& report) {
 }
 
 ConsoleOutput::ConsoleOutput(std::ostream& output, const RunSettings& settings)
-    : output_(output), backtest_(settings.mode == "backtest"), aave_(settings.market.starts_with("aave-v3:")),
+    : output_(output), starting_capital_(settings.capital), backtest_(settings.mode == "backtest"), aave_(settings.market.starts_with("aave-v3:")),
       interval_seconds_(static_cast<std::int64_t>(settings.interval_minutes) * 60) {}
 
 void ConsoleOutput::legend() const {
@@ -748,6 +801,9 @@ void ConsoleOutput::legend() const {
             << "Газ USDC (gas_usdc) показывает стоимость вычислений Ethereum, пересчитанную в USDC.\n"
             << "Проскальзывание USDC (slippage_usdc) показывает потери в цене обмена для данного объёма.\n"
             << "Капитал USDC (final_equity_usdc) равен стоимости залога и свободным средствам за вычетом долга.\n"
+            << "Начальный капитал (starting_equity_usdc) задаётся до первого обмена.\n"
+            << "Доходность периода (period_return) учитывает изменение капитала от открытия до последнего блока.\n"
+            << "Число канонических блоков (covered_blocks) и число принятых решений (decisions) описывают покрытие.\n"
             << "Годовая доходность (annual_return) пересчитывает изменение капитала к горизонту 365 суток.\n"
             << "Максимальная просадка (max_drawdown) измеряет наибольшее снижение капитала от пика в долях пика.\n"
             << "Ребалансировки (rebalances) считают исполненные изменения плеча в принятой цепочке.\n"
@@ -795,7 +851,10 @@ void ConsoleOutput::append(const EventResult& result) {
         }
         output_ << '\n';
     }
-    if (result.decision && result.decision->action != Action::hold) {
+    if (result.status==EventStatus::reduction_infeasible) {
+        output_ << '[' << block.timestamp << "] Блок " << block.number << ". " << result.reason << ". ";
+        print_values(output_,*result.decision);output_ << '\n';
+    } else if (result.decision && result.decision->action != Action::hold) {
         output_ << '[' << block.timestamp << "] "
                 << (result.recommendation.empty() ? russian_action(result.decision->action)
                                                    : std::string_view(result.recommendation))
@@ -838,20 +897,31 @@ void ConsoleOutput::finish(const RunReport& report, const Position& position) co
     output_ << "Итоговое состояние. ";
     print_position(output_, position);
     output_ << '\n';
-    if (!backtest_) {
-        return;
+    if (report.final_equity && starting_capital_ != 0) {
+        output_ << "Начальный капитал " << usdc(starting_capital_.str()) << " USDC. "
+                << "Конечный капитал по оракулу " << usdc(*report.final_equity) << " USDC.\n";
+        if (report.final_equity->starts_with('-')) {
+            output_ << "Убыток равен начальному капиталу плюс дефицит "
+                    << usdc(report.final_equity->substr(1)) << " USDC.\n";
+        } else {
+            const auto pnl = NetUsdc(UInt256(*report.final_equity), starting_capital_).str();
+            output_ << "Финансовый результат за период " << usdc(pnl) << " USDC.\n";
+        }
+        if (report.period_return)
+            output_ << "Доходность за выбранный период " << decimal(*report.period_return * 100) << "%, "
+                    << "обработано блоков " << report.covered_blocks << ", решений " << report.decisions << ".\n";
     }
-    if (report.final_equity) {
-        output_ << "Капитал USDC " << *report.final_equity << '\n';
-    }
+    if (!backtest_) return;
     if (report.annual_return) {
-        output_ << "Годовая доходность, доля " << decimal(*report.annual_return) << '\n';
+        output_ << "Годовая доходность при пересчёте на 365 суток, доля " << decimal(*report.annual_return) << '\n';
     }
     if (report.max_drawdown) {
         output_ << "Максимальная просадка, доля " << decimal(*report.max_drawdown) << '\n';
     }
     output_ << "Ребалансировки " << report.rebalances << ", ликвидации " << report.liquidations << ". ";
-    print_costs(output_, report.costs);
+    output_ << "Комиссия " << usdc(report.costs.protocol_fee.str()) << " USDC, газ "
+            << usdc(report.costs.gas.str()) << " USDC, проскальзывание "
+            << usdc(report.costs.slippage.str()) << " USDC.";
     output_ << '\n';
     for (const auto& fallback : report.fallbacks) {
         const auto& exchange = fallback.exchange;
