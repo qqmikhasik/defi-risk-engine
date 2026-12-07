@@ -11,6 +11,8 @@ import signal
 import sys
 import time
 import urllib.error
+import urllib.parse
+import urllib.request
 
 from protocol_snapshot import MORPHO, MarketNotFound, Rpc, ZERO, hex_input, snapshot
 
@@ -67,14 +69,37 @@ class DivergentBranch(ValueError):
     pass
 
 
+def indexed_rate_events(market, first, last):
+    """Независимый индекс Blockscout. Достаточно одного совпадения в окне RPC."""
+    params = urllib.parse.urlencode(dict(module="logs", action="getLogs", address=market,
+                                         fromBlock=first, toBlock=last, topic0=UPDATE_IMPLIED_RATE))
+    request = urllib.request.Request("https://eth.blockscout.com/api?" + params,
+                                     headers={"User-Agent": "defi-risk-engine"})
+    with urllib.request.urlopen(request, timeout=15) as response:
+        answer = json.load(response)
+    rows = answer.get("result")
+    if answer.get("status") == "0" and answer.get("message", "").lower() == "no logs found" and rows == []:
+        return False
+    if answer.get("status") != "1" or not isinstance(rows, list):
+        raise ValueError("Индексатор Blockscout не подтвердил полноту окна ставок")
+    for entry in rows:
+        if (entry["address"].lower() == market and first <= int(entry["blockNumber"], 16) <= last
+                and entry["topics"][0].lower() == UPDATE_IMPLIED_RATE):
+            return True
+    if rows:
+        raise ValueError("Индексатор вернул события вне окна ставок")
+    return False
+
+
 class BlockStream:
     """Принимает блок целиком после чтения привязанных к хешу логов и снимка."""
 
-    def __init__(self, nodes, market, account, read_snapshot=snapshot):
+    def __init__(self, nodes, market, account, read_snapshot=snapshot, index_has_rates=indexed_rate_events):
         self.nodes = nodes
         self.market = hex_input(market, 32)
         self.account = hex_input(account, 20)
         self.read_snapshot = read_snapshot
+        self.index_has_rates = index_has_rates
         self.source = None
         self.queued = deque()
         self.paused = None
@@ -175,6 +200,11 @@ class BlockStream:
             headers = {}
             logs = node.read("eth_getLogs", [{"address": market, "topics": [UPDATE_IMPLIED_RATE],
                                              "fromBlock": hex(start), "toBlock": hex(end)}])
+            if not isinstance(logs, list):
+                raise ValueError("Узел вернул неверный формат истории ставок")
+            if not logs and self.index_has_rates(market, start, end):
+                raise ValueError(f"Неполная история ставок: узел вернул пустое окно {start}–{end}, "
+                                 "а Blockscout нашёл события")
             by_index = {}
             for log in logs:
                 number = int(log["blockNumber"], 16)
@@ -510,7 +540,8 @@ def serve_live(options, *, open_stream=ethereum_stream, source=None):
                 try:
                     rows = stream.implied_rates(request[1], int(request[2]))
                     response = ["HISTORY", *(f"{stamp}:{rate}:{hash_}" for stamp, rate, hash_ in rows)]
-                except RPC_ERRORS:
+                except RPC_ERRORS as error:
+                    print(f"Предупреждение: загрузка истории остановлена: {error}", file=sys.stderr, flush=True)
                     response = ["HISTORY", MISSING]
             else:
                 raise ValueError("Неизвестный запрос к источнику")

@@ -177,6 +177,19 @@ class MarketStreamTest(unittest.TestCase):
         self.assertEqual(stream.implied_rates(blocks[-1]["hash"], 24), [
             (1024, "55", blocks[1]["hash"]), (1036, "57", blocks[2]["hash"]),
             (1048, "58", blocks[3]["hash"])])
+        saved = node.trades
+        node.trades = []
+        checked = []
+        def index_has_rates(market, first, last):
+            checked.append((market, first, last))
+            return True
+        stream.index_has_rates = index_has_rates
+        with self.assertRaisesRegex(ValueError, "пустое окно.*Blockscout"):
+            stream.implied_rates(blocks[-1]["hash"], 24)
+        self.assertEqual(checked, [(PENDLE, 3, 4)])
+        stream.index_has_rates = lambda market, first, last: False
+        self.assertEqual(len(stream.implied_rates(blocks[-1]["hash"], 24)), 1)
+        node.trades = saved
         self.assertEqual(node.market_state_pin, {"blockHash": blocks[1]["hash"],
                                                  "requireCanonical": True})
         node.trades[1]["blockHash"] = blocks[0]["hash"]
