@@ -6,6 +6,7 @@ from pathlib import Path
 import selectors
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -33,6 +34,33 @@ def wait_line(proc, needle):
             part=os.read(proc.stdout.fileno(),8192)
             if not part: raise AssertionError(f"Раннее завершение: {data!r}")
             data.extend(part)
+
+def check_carry_deficit():
+    # FR-DEC-01/04. История control-v1, год до погашения, 40% годовых по долгу.
+    with tempfile.TemporaryDirectory() as tmp:
+        dest = Path(tmp)
+        for name in ("control.conf", "control-v1.sqlite"):
+            shutil.copy(example / name, dest / name)
+        path = dest / "control-v1.sqlite"
+        with sqlite3.connect(path) as db:
+            db.execute("UPDATE metadata SET value='carry-deficit-v1' WHERE key='version'")
+            db.execute("UPDATE observations SET debt_rate=?, borrow_apr=0.4", (0.4/(365*86400),))
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        (dest / "control-v1.manifest").write_text(
+            f"schema=1\nversion=carry-deficit-v1\nfile={path.name}\nsha256={digest}\n")
+        run(dest)
+        with gzip.open(dest / "decisions.jsonl.gz", "rt", encoding="utf-8") as journal:
+            _, first, second, *_ = map(json.loads, journal)
+        decision = first["decision"]
+        # 4 000 USDC × (1 + 0,4 + 0,4²/2 + 0,4³/6), долг округляется вверх.
+        assert (decision["early_exit_usdc"], decision["hold_to_maturity_usdc"]) == (
+            "1000000000", "-962666667"), decision
+        assert decision["action"] == "close" and first["created_order"]["action"] == "close"
+        assert first["block"]["number"] == 100 and second["block"]["number"] == 101
+        assert [op["kind"] for op in second["operations"]] == ["executed"]
+        assert not second["position"]["open"] and second["position"]["cash_usdc"] == "1000000000"
+
+check_carry_deficit()
 
 with tempfile.TemporaryDirectory() as tmp:
     dest=Path(tmp)

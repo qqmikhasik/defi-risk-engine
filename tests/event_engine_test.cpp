@@ -49,12 +49,12 @@ public:
 
 std::optional<RiskAssessment> reduce(const Position&, const Event&,
                                      const std::optional<ExitQuote>&) {
-    return RiskAssessment{0.8, 0.3, 0.7, 0.65, 0.02, 0, 100, 120, std::nullopt};
+    return RiskAssessment{0.8, 0.3, 0.7, 0.65, 0.02, NetUsdc{0, 0}, 100, 120, std::nullopt};
 }
 
 std::optional<RiskAssessment> hold(const Position&, const Event&,
                                    const std::optional<ExitQuote>&) {
-    return RiskAssessment{0.6, 0.3, 0.7, 0.65, 0.02, 10'000,
+    return RiskAssessment{0.6, 0.3, 0.7, 0.65, 0.02, NetUsdc{10'000, 0},
                           std::nullopt, std::nullopt, std::nullopt};
 }
 
@@ -251,7 +251,7 @@ TEST(EventEngine, DefersExitComparisonAndRecordsLastUnfilledOrder) {
     TestSource source;
     SimulatedExecution execution;
     const RiskEvaluator close = [](const Position&, const Event&, const auto&) {
-        return RiskAssessment{0.2, 0.3, 0.7, 0.65, 0.01, 100, {}, {}, 40};
+        return RiskAssessment{0.2, 0.3, 0.7, 0.65, 0.01, NetUsdc{100, 0}, {}, {}, 40};
     };
     EventEngine engine(source, execution, close, {500, 200, 0, true});
     const auto log = engine.process(log_in(end_block(1, 100, "100"), 8));
@@ -316,7 +316,7 @@ TEST(EventEngine, RestoresMorphoBorrowSharesBeforeExecutingOnReplacementBranch) 
     TestSource source;
     SimulatedExecution execution;
     const RiskEvaluator increase = [](const Position&, const Event&, const auto&) {
-        return RiskAssessment{0.2, 0.3, 0.7, 0.65, 0.02, 10'000, {}, {}, 120};
+        return RiskAssessment{0.2, 0.3, 0.7, 0.65, 0.02, NetUsdc{10'000, 0}, {}, {}, 120};
     };
     Position initial{500, 200, 0, true};
     initial.borrow_shares = UInt256{200'000'000};
@@ -380,7 +380,7 @@ TEST(EventEngine, IncludesBoundariesAndPrioritizesProtectionThenExit) {
     SimulatedExecution executor;
     auto decision=[&](double ltv, UInt256 at_maturity) {
         EventEngine engine(source,executor,[&](const Position&,const Event&,const std::optional<ExitQuote>&) {
-            return RiskAssessment{ltv,.75,.85,.80,0,at_maturity,10,10,10};
+            return RiskAssessment{ltv,.75,.85,.80,0,NetUsdc{at_maturity,0},10,10,10};
         },{1000,400,0,true});
         return engine.process(end_block(1,100,"a")).decision.value();
     };
@@ -393,6 +393,37 @@ TEST(EventEngine, IncludesBoundariesAndPrioritizesProtectionThenExit) {
     EXPECT_EQ(decision(.74,590).action,Action::close);
     EXPECT_EQ(decision(.74,600).effective_target,.80);
 }
+TEST(EventEngine, DistinguishesZeroDeficitAndMissingQuoteBeforeComparingExit) {
+    TestSource source;
+    SimulatedExecution execution;
+    const Position position{100, 110, 10, true};
+    auto evaluate = [&](std::optional<UInt256> sale, std::optional<NetUsdc> hold_value) {
+        source.get_quote = [sale](const QuoteRequest& q) {
+            if (q.leg == ExchangeLeg::base_to_usdc) return QuoteResponse{sale, {}, false};
+            return QuoteResponse{q.amount_in, {}, false};
+        };
+        EventEngine engine(source, execution, [&](const Position&, const Event&, const auto&) {
+            return RiskAssessment{.8, .75, .85, .8, 0, hold_value, {}, {}, {}};
+        }, position);
+        return engine.process(end_block(1,100,"a")).decision.value();
+    };
+    auto zero = evaluate(100, NetUsdc{0, 0});
+    ASSERT_TRUE(zero.exit_usdc);
+    EXPECT_EQ(zero.exit_usdc->str(), "0");
+    EXPECT_EQ(zero.action, Action::hold);
+    EXPECT_EQ(evaluate(100, NetUsdc{0, 1}).action, Action::close);
+    auto deficit = evaluate(99, NetUsdc{0, 2});
+    ASSERT_TRUE(deficit.exit_usdc);
+    EXPECT_EQ(deficit.exit_usdc->str(), "-1");
+    EXPECT_EQ(deficit.action, Action::close);
+    EXPECT_EQ(evaluate(98, NetUsdc{0, 1}).action, Action::hold);
+    EXPECT_EQ(evaluate(99, NetUsdc{0, 1}).action, Action::hold);
+    auto missing = evaluate(std::nullopt, NetUsdc{0, 10});
+    EXPECT_FALSE(missing.exit_usdc);
+    EXPECT_EQ(missing.action, Action::hold);
+    EXPECT_EQ(evaluate(101, std::nullopt).action, Action::hold);
+}
+
 TEST(EventEngine, PurchaseUsesPtOutputAndUsdcInputInJournalRecord) {
     TestSource source;
     SimulatedExecution execution;
@@ -462,7 +493,7 @@ TEST(EventEngine, PausesUnsupportedVolumesInSimulationAndRecommendations) {
             const RiskEvaluator no_executable_amount = [protective](const Position&, const Event&,
                                                                     const auto&) {
                 auto risk = RiskAssessment{protective ? 0.8 : 0.2, 0.3, 0.7, 0.65, 0.02,
-                                           10'000, std::nullopt, std::nullopt, UInt256{0}};
+                                           NetUsdc{10'000, 0}, std::nullopt, std::nullopt, UInt256{0}};
                 risk.health_factor = 1.25;
                 return risk;
             };
