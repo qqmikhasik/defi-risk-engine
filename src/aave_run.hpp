@@ -24,6 +24,7 @@ struct AaveQuote {
 struct AaveTrading {
     MarketObservation market;  ///< Цены и условия имитации.
     UInt256 borrow_index;  ///< Индекс переменного долга.
+    std::optional<unsigned> opening_ltv_bps;  ///< Допустимый LTV открытия с учётом eMode и флагов резервов.
     UInt256 supply_index;  ///< Индекс залогового aToken.
     std::vector<AaveQuote> quotes;  ///< Котировки, закреплённые за блоком.
 };
@@ -59,7 +60,8 @@ struct AavePoint {
 /// Обрабатывает поток уже открытой позиции; этот же путь используют live и тест режима ожидания.
 int run_aave_points(const RunSettings& settings, const std::string& version, const std::string& digest,
                     const std::function<std::optional<AavePoint>()>& next,
-                    const std::string& provenance = "fixed_aave_snapshot");
+                    const std::string& provenance = "fixed_aave_snapshot",
+                    const std::function<QuoteResponse(const QuoteRequest&)>& rpc_quote = {});
 
 /// Запуск через --config с сетевым или закреплённым SQLite-источником.
 int run_aave(const RunSettings& settings);

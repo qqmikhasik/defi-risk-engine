@@ -1,0 +1,164 @@
+"""FR-POS-04/05, FR-EXEC-03. Публичные входы виртуальной петли Aave Ethereum."""
+from fractions import Fraction
+from functools import lru_cache
+import math
+import statistics
+import sys
+
+from aave_source import POOL, PROVIDER, USDC
+from protocol_oracle_history import MARKET, PT, SY, YT, calldata, words
+from protocol_quotes import BALANCER, ROUTER, SUSDE, call_at, quote_leg, stable_pool
+from protocol_snapshot import address
+
+GAS_TX = "0x892efc8cc7912d8b1c9a578a7b5df8524251e1ccf51eb6959486f57b2aaa5806"
+GAS_BLOCK = "0x3e7400db8f73cfa443e9a49fce8b22098a071ad11560533786f8349cd6add604"
+ETH_USD = "0x5f4ec3df9cbd43714fe2740f5e3616155c5b8419"
+USDC_USD = "0x8fffffd4afb6115b954bd326cbe7b4ba576818f6"
+WAD, UNIT = 10**18, 10**6
+LEGS = ("pt_to_base", "base_to_usdc", "usdc_to_base", "base_to_pt", "redeem_pt")
+SUPPLY = "0x2b627736bca15cd5381dcf80b0bf11fd197d01a037c52b927a881a10fb73ba61"
+BORROW = "0xb3d084820fb1a9decffb176436bd02558d15fac9b0ddfed8c465bc7359d7dce0"
+FLASH = "0xefefaba5e921573100900a3ad9cf29f222d995fb3b6045797eaea7521bd8d6f0"
+SWAP = "0x829000a5bc6a12d46e30cdcecd7c56b1efd88f6d7d059da6734a04f3764557c4"
+
+
+def market_category(rpc, block, pt, collateral, debt):
+    if pt != PT:
+        raise ValueError(f"Для PT {pt} нет проверенного маршрута исполнения Aave")
+    if not all(row[0] & (1 << 56) and not row[0] & (1 << 60) for row in (collateral, debt)):
+        raise ValueError("Один из резервов Aave не активен или приостановлен")
+    # Категорию 8 использовал открывший позицию счёт. Проверяем, что текущая
+    # конфигурация разрешает именно выбранные PT и долг USDC.
+    ct, = call_at(rpc, block, POOL, "b0771dba", [8], 1)
+    dt, = call_at(rpc, block, POOL, "903a2c71", [8], 1)
+    if not (ct & (1 << collateral[7]) and dt & (1 << debt[7])):
+        raise ValueError("Пара PT/USDC не входит в проверенную категорию eMode Aave")
+    return 8
+
+
+@lru_cache(maxsize=4)
+def gas_reference(rpc):
+    receipt = rpc.read("eth_getTransactionReceipt", [GAS_TX])
+    if (receipt["transactionHash"].lower() != GAS_TX or receipt["blockHash"].lower() != GAS_BLOCK or
+            int(receipt["status"], 16) != 1):
+        raise ValueError("Не подтверждён receipt атомарного открытия Aave")
+    logs = {int(log["logIndex"], 16): log for log in receipt["logs"]}
+    account = None
+    for index, contract, topic, asset in ((325, MARKET, SWAP, None), (335, POOL, SUPPLY, PT),
+                                          (341, POOL, BORROW, USDC), (347, POOL, FLASH, USDC)):
+        log = logs[index]
+        if (log["address"].lower() != contract or log["topics"][0].lower() != topic or
+                log["blockHash"].lower() != GAS_BLOCK or log.get("removed")):
+            raise ValueError("Подмена рынка или события исторического открытия")
+        if asset is not None:
+            pos = 2 if topic == FLASH else 1
+            if address(int(log["topics"][pos], 16)) != asset:
+                raise ValueError("Актив события не совпадает с парой PT/USDC")
+        if topic == SUPPLY:
+            account = log["topics"][2]
+        if topic == BORROW and log["topics"][2] != account:
+            raise ValueError("Долг и залог принадлежат разным счетам")
+    initiator, flash_amount, mode, premium = words(logs[347]["data"], 4)
+    if words(logs[341]["data"], 4)[1] != flash_amount or mode or premium:
+        raise ValueError("Сумма или комиссия flash loan не соответствует открытию")
+    head = rpc.read("eth_getBlockByHash", [GAS_BLOCK, False])
+    if head["hash"].lower() != GAS_BLOCK:
+        raise ValueError("Не подтверждён блок образца газа Aave")
+    prior = call_at(rpc, head["parentHash"], POOL, "bf92857c", [int(account, 16)], 6)
+    if prior[0] or prior[1]:
+        raise ValueError("У счёта уже был долг или залог перед историческим открытием")
+    return int(receipt["blockNumber"], 16), int(receipt["gasUsed"], 16), int(receipt["effectiveGasPrice"], 16), initiator
+
+
+def execution_inputs(rpc, header, pt, borrow_rate, maturity):
+    bh = header["hash"]
+    if pt != PT or call_at(rpc, bh, MARKET, "2c8ce6bc", [], 3) != [int(a, 16) for a in (SY, PT, YT)]:
+        raise ValueError("Состав рынка Pendle не подтверждён")
+    if call_at(rpc, bh, MARKET, "e184c9be", [], 1)[0] != maturity:
+        raise ValueError("Срок PT расходится с линейным адаптером Aave")
+    number, gas_units, price, initiator = gas_reference(rpc)
+    if int(header["number"], 16) < number:
+        raise ValueError("До блока образца нет подтверждённой оценки газа атомарной операции Aave")
+    acl = address(call_at(rpc, bh, PROVIDER, "707cd716", [], 1)[0])
+    if call_at(rpc, bh, acl, "fa50f297", [initiator], 1) != [1]:
+        raise ValueError("Для проверенного маршрута не подтверждена нулевая комиссия flash loan Aave")
+    if bh != GAS_BLOCK:
+        full = rpc.read("eth_getBlockByHash", [bh, True])
+        if full["hash"].lower() != bh or not full["transactions"]:
+            raise ValueError("Нет цены газа исполненных транзакций текущего блока")
+        price = statistics.median_low([int(tx["gasPrice"], 16) for tx in full["transactions"]])
+    feeds = []
+    for feed in (ETH_USD, USDC_USD):
+        round_id, value, _, updated, answered = call_at(rpc, bh, feed, "feaf968c", [], 5)
+        if (not 0 < value < 1 << 255 or not 0 < updated <= int(header["timestamp"], 16) or
+                answered < round_id or call_at(rpc, bh, feed, "313ce567", [], 1) != [8]):
+            raise ValueError("Непригодный раунд цены газа")
+        feeds.append(value)
+    gas = -(-(gas_units * price * feeds[0] * UNIT) // (WAD * feeds[1]))
+    redeem, = call_at(rpc, bh, ROUTER, "09fa708a", [int(YT, 16), WAD, int(SUSDE, 16)], 1)
+    state = call_at(rpc, bh, MARKET, "794052f3", [0], 9)
+    return dict(borrow_index=call_at(rpc,bh,POOL,"386497fd",[int(USDC,16)],1)[0],
+                supply_index=call_at(rpc,bh,POOL,"d15e0053",[int(pt,16)],1)[0],
+                borrow_apr=borrow_rate/10**27, pt_yield=math.expm1(state[-1]/WAD),
+                gas=gas, protocol_fee=0, slippage=0, rebalance_cost=gas,
+                redemption_num=redeem, redemption_den=WAD, quotes=[])
+
+
+@lru_cache(maxsize=128)
+def reference_quotes(rpc, block):
+    pool, _ = stable_pool(rpc, block)
+    if pool != BALANCER:
+        raise ValueError("Расходы маршрута проверены только для лидирующего пула Balancer")
+    fee, = call_at(rpc, block, pool, "55c67628", [], 1)
+    quote = lambda leg, size: int(quote_leg(rpc, block, MARKET, leg, size)["amount_out"])
+    return fee, quote("usdc_to_base",UNIT), quote("base_to_usdc",WAD), quote("base_to_pt",WAD), quote("pt_to_base",WAD)
+
+
+def execution_quote(rpc, block, leg, amount):
+    if amount <= 0:
+        raise ValueError("Ожидается положительный объём сделки Aave")
+    rate, sample_buy, sample_sell, sample_pt, sample_base = reference_quotes(rpc, block)
+    result = int(quote_leg(rpc, block, MARKET, leg, amount)["amount_out"])
+    base_price = Fraction(sample_sell, WAD)
+    if leg == "redeem_pt":
+        return result, 0, 0
+    if leg == "usdc_to_base":
+        fee = -(-amount * rate // WAD)
+        slip = amount - Fraction(result*UNIT,sample_buy)
+    elif leg == "base_to_usdc":
+        fee = int(-(-amount * rate // WAD) * base_price)
+        slip = amount * base_price - result
+    else:
+        buying = leg == "base_to_pt"
+        args = [int(MARKET,16),int(SUSDE,16),amount] if buying else [int(MARKET,16),amount,int(SUSDE,16)]
+        answer = call_at(rpc,block,ROUTER,"26e44ccf" if buying else "31562d05",args,5)
+        if answer[0] != result:
+            raise ValueError("Котировки Pendle расходятся в одном блоке")
+        sy = answer[2]
+        # previewRedeem(sUSDe, netSyFee) учитывает единицы SY и базового токена.
+        fee_base, = call_at(rpc,block,SY,"cbe52ae3",[int(SUSDE,16),sy],1)
+        fee = int(fee_base * base_price)
+        slip = ((amount-Fraction(result*WAD,sample_pt)) if buying else
+                (Fraction(amount*sample_base,WAD)-result)) * base_price
+    return result, fee, max(0,int(slip))
+
+
+def quote_requests(rpc, pt, record):
+    for line in sys.stdin:
+        fields = line.rstrip("\n").split("\t")
+        if fields == ["NEXT"]:
+            return True
+        if len(fields) != 4 or fields[0] != "QUOTE" or pt != PT:
+            raise ValueError("Неизвестный запрос к котировкам Aave")
+        if not isinstance(record, dict) or fields[1] != record["hash"]:
+            raise ValueError("Котировка запрошена вне принятого блока Aave")
+        leg = int(fields[2])
+        if not 0 <= leg < len(LEGS):
+            raise ValueError("Неизвестная нога обмена Aave")
+        try:
+            output = execution_quote(rpc, fields[1], LEGS[leg], int(fields[3]))
+        except (ValueError, OSError) as error:
+            print(f"Котировка Aave {LEGS[leg]} недоступна ({type(error).__name__})", file=sys.stderr)
+            output = ["-"]
+        print("QUOTE",*output,sep="\t",flush=True)
+    return False

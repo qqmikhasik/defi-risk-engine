@@ -33,7 +33,7 @@ def read_position(rpc, header, pt, user):
     block_hash = hex_input(header["hash"], 32)
     pin = dict(blockHash=block_hash, requireCanonical=True)
     token = int(hex_input(pt, 20), 16)
-    account = int(hex_input(user, 20), 16)
+    account = int(hex_input(user, 20), 16) if user is not None else None
     usdc = int(USDC, 16)
 
     def call(to, sig, args=(), count=1):
@@ -47,25 +47,34 @@ def read_position(rpc, header, pt, user):
     loan = call(POOL, "35ea6a75", [usdc], 15)
     if coll[8] == 0 or loan[10] == 0:
         raise ValueError(f"Рынок aave-v3:{pt} не найден на блоке {int(header['number'],16)}")
-    category, = call(POOL, "eddf1b79", [account])
-    config, = call(POOL, "4417a583", [account])
     collateral_bit = 1 << (2 * coll[7] + 1)
     debt_bit = 1 << (2 * loan[7])
+    if account is None:
+        from aave_paper import market_category
+        category = market_category(rpc, block_hash, pt, coll, loan)
+        config = collateral_bit | debt_bit
+    else:
+        category, = call(POOL, "eddf1b79", [account])
+        config, = call(POOL, "4417a583", [account])
     if config & ~(collateral_bit | debt_bit):
         raise ValueError("помимо выбранной пары в состоянии счёта есть другие активы")
-    lt, bonus = (coll[0] >> 16) & 65535, (coll[0] >> 32) & 65535
+    ltv, lt, bonus = coll[0] & 65535, (coll[0] >> 16) & 65535, (coll[0] >> 32) & 65535
     if category:
         bitmap, = call(POOL, "b0771dba", [category])
         if bitmap & (1 << coll[7]):
-            _, lt, bonus = call(POOL, "b286f467", [category], 3)
+            ltv, lt, bonus = call(POOL, "b286f467", [category], 3)
     oracle = address(call(PROVIDER, "fca513a8")[0])
     pt_price, = call(oracle, "b3596f07", [token])
     usdc_price, = call(oracle, "b3596f07", [usdc])
-    collateral, = call(address(coll[8]), "70a08231", [account])
-    debt, = call(address(loan[10]), "70a08231", [account])
-    account_data = call(POOL, "bf92857c", [account], 6)
+    collateral = debt = 0
+    if account is not None:
+        collateral, = call(address(coll[8]), "70a08231", [account])
+        debt, = call(address(loan[10]), "70a08231", [account])
+        account_data = call(POOL, "bf92857c", [account], 6)
     source = address(call(oracle, "92bf2be0", [token])[0])
-    optional = {}
+    optional = (dict(account_hf=account_data[5], account_lt=account_data[3],
+                     account_collateral=account_data[0], account_debt=account_data[1])
+                if account is not None else {})
     # У произвольного источника может не быть ABI линейного адаптера.
     probe = rpc.read("eth_getCode", [source, pin])
     if probe != "0x" and all(selector in probe.lower() for selector in ("df904837", "ee01e5e7", "c1cd409d")):
@@ -80,14 +89,18 @@ def read_position(rpc, header, pt, user):
                         event.get("removed") or event["topics"] != [DISCOUNT_EVENT]):
                     raise ValueError("лог изменения ставки не принадлежит адаптеру или блоку")
                 words(event["data"], 2)
-            optional = dict(discount_rate_wad=rate, maturity=maturity, discount_updates=len(events))
+            optional.update(discount_rate_wad=rate, maturity=maturity, discount_updates=len(events))
+    if account is None:
+        from aave_paper import execution_inputs
+        execution = execution_inputs(rpc, header, pt, loan[4], optional.get("maturity"))
+        frozen = bool((coll[0] | loan[0]) & (1 << 57))
+        execution["opening_ltv_bps"] = ltv if not frozen and loan[0] & (1 << 58) else 0
+        optional["execution"] = execution
     return dict(**optional, number=int(header["number"], 16), hash=block_hash, parent=hex_input(header["parentHash"], 32),
                 timestamp=int(header["timestamp"], 16), implementation=impl, revision=revision,
                 collateral=collateral, debt=debt, pt_price=pt_price, usdc_price=usdc_price,
                 pt_unit=10**((coll[0] >> 48) & 255), debt_unit=10**((loan[0] >> 48) & 255),
-                lt_bps=lt if config & collateral_bit else 0, bonus_bps=bonus,
-                account_hf=account_data[5], account_lt=account_data[3],
-                account_collateral=account_data[0], account_debt=account_data[1])
+                lt_bps=lt if config & collateral_bit else 0, bonus_bps=bonus)
 
 
 def value(row):
@@ -181,6 +194,8 @@ def trading_fields(row, synthetic):
     quotes = market["quotes"]
     if len(quotes) > 1024:
         raise ValueError("слишком много котировок Aave в блоке")
+    if "opening_ltv_bps" in market:
+        fields.extend(("LTV", market["opening_ltv_bps"]))
     fields.append(len(quotes))
     for q in quotes:
         rate = q["kind"] == "synthetic_rate"
@@ -326,7 +341,7 @@ def main():
                 else:
                     raise ValueError("неизвестный вид события Aave")
         return
-    account = hex_input(args.account, 20) if args.mode == "live" else "0x" + "00" * 20
+    account = hex_input(args.account, 20) if args.mode == "live" else None
     rpc = AaveRpc(args.source)
     while True:
         try:
@@ -347,13 +362,15 @@ def main():
         expiry, = words(rpc.read("eth_call", [dict(to=pt, data="0xe184c9be"), pin]), 1)
         if expiry <= int(head["timestamp"], 16):
             raise ValueError(f"Открытие Aave: срок погашения PT {expiry} наступил к блоку {number}")
-        raise ValueError(f"Блок {number}: отсутствуют проверенные котировки и расходы атомарного открытия Aave")
+        from aave_paper import quote_requests
     print("META", "ethereum-mainnet", "-", sep="\t", flush=True)
     for record in stream(rpc, pt, account):
         if isinstance(record, tuple):
             print(*record, sep="\t", flush=True)
         else:
             print_row(record, args.mode)
+        if args.mode == "paper-trading" and not quote_requests(rpc, pt, record):
+            return
 
 
 if __name__ == "__main__":
