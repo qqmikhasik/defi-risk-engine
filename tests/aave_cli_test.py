@@ -109,6 +109,8 @@ def verify_virtual(binary, folder):
         row.update(pt_price=10**8, maturity=31536000, execution=execution(),
                    implementation=KNOWN[12], revision=12, timestamp=i*86400)
         row["execution"].update(gas=100000, protocol_fee=20000, slippage=10000)
+        for name in ("collateral", "debt", "account_hf", "account_lt", "account_collateral", "account_debt"):
+            del row[name]
 
     for mode in ("backtest", "paper-trading"):
         for capital, target in ((100, .5), (1000, .8)):
@@ -158,6 +160,73 @@ def verify_virtual(binary, folder):
         assert result.returncode != 0 and word in result.stderr and not logfile.exists()
 
 
+def verify_recorded_recovery(binary, folder):
+    from check_report import calculate_report, parse_journal, verify
+    folder.mkdir()
+    market, dbpath = create_fixture(folder)
+    def observation(number, suffix, parent, rate, sale, fee):
+        r = position(1, 1)
+        r.update(number=number,hash=f"0x{number*10+suffix:064x}",parent=parent,
+                 maturity=20*31536000+100,timestamp=number,discount_rate_wad=rate*10**15,
+                 execution=execution(),discount_updates=0)
+        r["execution"]["gas"] = fee
+        r["execution"]["quotes"][2].update(amount_in=100,amount_out=sale)
+        r["execution"]["borrow_index"] += (number-100)*10**20
+        return r
+    root = observation(100,0,"0x"+"00"*32,30,100,100000)
+    a = observation(101,1,root["hash"],35,101,90000)
+    b = observation(101,2,root["hash"],30,102,80000)
+    tip = observation(102,2,b["hash"],30,102,80000)
+    def control(kind,r):
+        return dict(event=kind,hash=r["hash"],number=r["number"])
+    tape = [root,a,control("reorg",root),b,tip,control("recovered",tip),
+            control("interrupted",tip)]
+    prev = tip
+    for height in range(103,115):
+        prev = observation(height,2,prev["hash"],30,102,80000)
+        tape.append(prev)
+    tape.append(control("recovered",prev))
+    records = [json.dumps(r,sort_keys=True,separators=(",",":")) for r in tape]
+    digest = hashlib.sha256("".join(r+"\n" for r in records).encode()).hexdigest()
+    with sqlite3.connect(dbpath) as db:
+        db.execute("CREATE TABLE aave_events(sequence INTEGER PRIMARY KEY,record TEXT NOT NULL)")
+        db.executemany("INSERT INTO aave_events VALUES (?,?)",enumerate(records,1))
+        db.execute("UPDATE aave_meta SET value=? WHERE name='sha256'",(digest,))
+        db.execute("DROP TABLE aave_blocks")
+    for mode in ("backtest","paper-trading"):
+        log = folder/(mode+".gz")
+        cfg = folder/(mode+".conf")
+        source = f"dataset={dbpath}" if mode=="backtest" else f"recording={dbpath}\nrpc=https://example.invalid/"
+        cfg.write_text(f"mode={mode}\nmarket=aave-v3:{market}\ncapital=1000\ntarget=0.8\n"
+                       f"{source}\njournal={log}\n",encoding="utf-8")
+        out = subprocess.run([binary,"--config",cfg],capture_output=True,text=True,check=True,timeout=30)
+        header, events = parse_journal(log)
+        assert events[0]["decision"]["action"]=="reduce_leverage" and events[1]["created_order"]
+        assert events[2]["invalidated"]==[events[1]["sequence"]]
+        assert any(op["kind"]=="orphaned_order" for op in events[2]["operations"])
+        first, = events[1]["operations"]
+        replacement, = events[3]["operations"]
+        assert first["kind"]==replacement["kind"]=="executed" and first["order"]==replacement["order"]
+        assert first["before"]==replacement["before"] and first["after"]!=replacement["after"]
+        assert first["costs"]["gas_usdc"]=="90000" and replacement["costs"]["gas_usdc"]=="80000"
+        assert events[3]["decision"] is None and events[4]["decision"] is None
+        assert events[5]["kind"]=="recovered" and events[5]["decision"] is not None
+        assert events[6]["kind"]=="interrupted" and events[6]["block"]["number"]==102
+        assert [r["block"]["number"] for r in events[7:19]]==list(range(103,115))
+        assert all(r["decision"] is None for r in events[7:19])
+        assert events[19]["kind"]=="recovered" and events[19]["decision"] is not None
+        last_balance = events[19]["position"]
+        # Переоценка до вершины считает индекс от последнего исполнения один раз.
+        settled = next(r for r in reversed(events[:19]) if any(op["kind"]=="executed" for op in r["operations"]))
+        settled_i = 10**27+(settled["block"]["number"]-100)*10**20
+        expected = -(-int(settled["position"]["debt_usdc"])*(10**27+14*10**20)//settled_i)
+        assert int(last_balance["debt_usdc"])==expected
+        assert last_balance["collateral_pt"]==settled["position"]["collateral_pt"]
+        report = json.loads(out.stdout.splitlines()[-1])
+        verify(calculate_report(header,events),report)
+        assert any("102" in line and "связ" in line.lower() for line in out.stdout.splitlines())
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
@@ -167,3 +236,4 @@ if __name__ == "__main__":
         verify_virtual(Path(sys.argv[1]).resolve(), folder)
         from aave_upgrade_history_test import position_history
         position_history(sys.argv[1])
+        verify_recorded_recovery(Path(sys.argv[1]).resolve(), folder/"recovery")
