@@ -1,6 +1,12 @@
 """FR-POS-12/К2. Исполненный Ethereum payload и две официальные записи адресной книги Aave."""
 import argparse
+import gzip
+import hashlib
 import json
+import math
+import sqlite3
+import subprocess
+import tempfile
 from pathlib import Path
 import re
 import sys
@@ -9,6 +15,69 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from aave_source import IMPL_SLOT, KNOWN, POOL
 from protocol_snapshot import Rpc
+from protocol_oracle_history import words
+
+
+PT = "0x62c6e813b9589c3631ba0cdb013acdb8544038b7"
+# Публичный держатель aToken из списка Blockscout, без привязки к личности.
+ACCOUNT = "0x7460339c10cf19df91f2fb9138f4be69fff85155"
+ATOKEN = "0x38c503a438185cde29b5cf4dc1442fd6f074f1cc"
+DEBT_TOKEN = "0x72e95b8931767c79ba4eee721354d6e99a61d004"
+SNAPSHOT_SHA256 = "adbbaed3b25ae29aefac74b9eb67dfd3a3dfbfd57f79464b6e0731ee56465555"
+
+
+def position_history(binary=None, rpc=None):
+    """FR-POS-12/К1, К2. Нормализованные снимки Blast и независимые eth_call dRPC/MEV Blocker."""
+    data = (ROOT / "data/protocol_aave/position-26392157-166-v1.jsonl").read_text(encoding="utf-8")
+    assert hashlib.sha256(data.encode()).hexdigest() == SNAPSHOT_SHA256
+    entries = [json.loads(line) for line in data.splitlines()]
+    snapshots = [e["snapshot"] for e in entries]
+    assert [r["number"] for r in snapshots] == list(range(26392157,26392167))
+    references = []
+    for i,(r, entry) in enumerate(zip(snapshots, entries, strict=True)):
+        if i: assert snapshots[i-1]["hash"] == r["parent"]
+        assert KNOWN[r["revision"]] == r["implementation"] and r["revision"] == (11 if i<5 else 12)
+        raw = entry["reference"]
+        if rpc:
+            pin = dict(blockHash=r["hash"], requireCanonical=True)
+            for key, addr, sig in (("balanceOf_aToken",ATOKEN,"70a08231"),
+                                   ("balanceOf_variableDebtUSDC",DEBT_TOKEN,"70a08231"),
+                                   ("getUserAccountData",POOL,"bf92857c")):
+                assert rpc.read("eth_call",[dict(to=addr,data="0x"+sig+ACCOUNT[2:].zfill(64)),pin]) == raw[key]
+        ref = (words(raw["balanceOf_aToken"],1)[0],words(raw["balanceOf_variableDebtUSDC"],1)[0],
+               *words(raw["getUserAccountData"],6))
+        assert ref[:4] == (r["collateral"],r["debt"],r["account_collateral"],r["account_debt"])
+        references.append(ref)
+
+    if binary:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            records = [json.dumps(r,sort_keys=True,separators=(",",":")) for r in snapshots]
+            digest = hashlib.sha256("".join(r+"\n" for r in records).encode()).hexdigest()
+            with sqlite3.connect(folder/"archive.sqlite") as db:
+                db.execute("CREATE TABLE aave_meta(name TEXT PRIMARY KEY,value TEXT NOT NULL)")
+                db.execute("CREATE TABLE aave_blocks(number INTEGER PRIMARY KEY,snapshot TEXT NOT NULL)")
+                db.executemany("INSERT INTO aave_meta VALUES (?,?)",
+                               (("market",PT),("chain_id","1"),("version","position-26392157-166-v1"),("sha256",digest)))
+                db.executemany("INSERT INTO aave_blocks VALUES (?,?)",zip(range(26392157,26392167),records,strict=True))
+            cfg = folder/"live.conf"
+            cfg.write_text(f"mode=live\nmarket=aave-v3:{PT}\naccount={ACCOUNT}\nrecording=archive.sqlite\n"
+                           "rpc=https://example.invalid\njournal=run.gz\n", encoding="utf-8")
+            out = subprocess.run([str(Path(binary).resolve()),"--config",cfg],cwd=folder,check=True,
+                                 capture_output=True,text=True,timeout=30)
+            with gzip.open(folder/"run.gz","rt",encoding="utf-8") as stream:
+                events = [row for row in map(json.loads,stream) if row["type"]=="event"]
+            for row, r, ref in zip(events,snapshots,references,strict=True):
+                collateral,debt,cv,dv,_,lt,_,hf = ref
+                assert row["block"]["hash"]==r["hash"] and row["block"]["number"]==r["number"]
+                assert int(row["position"]["collateral_pt"])==collateral and int(row["position"]["debt_usdc"])==debt
+                assert abs(row["observed_risk"]["ltv"]-dv/cv)<=math.ulp(dv/cv)
+                assert abs(row["observed_risk"]["health_factor"]-hf/10**18)<=math.ulp(hf/10**18)
+                assert f"LT_bps={lt}" in row["reason"]
+            warnings = [r for r in events if "ревизия 11" in r["reason"] and "ревизия 12" in r["reason"]]
+            assert [r["block"]["number"] for r in warnings]==[26392162]
+            assert sum("ревизия 11" in s and "ревизия 12" in s for s in out.stdout.splitlines())==1
+    print("Aave v1: проверены 10 состояний позиции и переход 11→12 на 26392162.")
 
 
 def recorded():
@@ -50,7 +119,10 @@ def archive(url, event):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--rpc", help="архивный узел Ethereum для чтения двух реализаций")
+    parser.add_argument("--binary", help="штатный CLI для проверки архивной позиции в режиме live")
+    parser.add_argument("--position-rpc", help="повторить 30 независимых eth_call через архивный узел")
     options = parser.parse_args()
+    position_history(options.binary, Rpc(options.position_rpc) if options.position_rpc else None)
     event = recorded()
     print("Verified recorded Ethereum payload 481, height",event["blockNumber"],"hash",event["blockHash"],"log",event["logIndex"])
     if options.rpc:
