@@ -125,7 +125,7 @@ def exercise(binary, path, crash, rpc=None, node_factory=TwoBlocks):
             wait_at(node.waiting, proc, node)
             prefix = read_log(log)
             assert prefix[-1]["kind"] == "end_block" and prefix[-1]["block"]["number"] == HEIGHT, prefix[-1]
-            assert any(row.get("kind") == "log" for row in prefix)
+            assert [row["kind"] for row in prefix[1:]] == ["end_block"]
             if crash:
                 concurrent = subprocess.run(command, cwd=path, capture_output=True, text=True, timeout=10)
                 assert concurrent.returncode and "другой процесс" in concurrent.stderr
@@ -171,7 +171,7 @@ if __name__ == "__main__":
         recovered = exercise(args.binary.resolve(), folder, True)
         assert uninterrupted == recovered
         records, report = recovered
-        print(f"Aave: {len(records)-1} событий, 2 блока, позиция и отчёт совпали после SIGKILL")
+        print(f"Позиция Aave и отчёт двух блоков совпали после SIGKILL. Число событий равно {len(records)-1}.")
         for mode in ("backtest", "paper-trading", "live"):
             fixed_recovery(args.binary.resolve(), folder / mode, mode)
             print(f"Aave {mode}: восстановлена середина блока из фиксированного потока")

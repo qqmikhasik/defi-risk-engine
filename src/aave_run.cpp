@@ -463,6 +463,9 @@ int run_aave_points(const RunSettings& s, const std::string& version, const std:
         }
         if (o.stale_oracle_feed) event.issue = DataIssue::stale_oracle_feed;
         quotes.current = &o;
+        // Виртуальная позиция открыта по состоянию конца стартового блока.
+        // Его логи предшествуют открытию. Первый расчёт использует сам end_block.
+        if (!live && o.block.hash == context.start_block.hash) o.logs.clear();
         for (const auto& log : o.logs) {
             Event entry;
             entry.kind = EventKind::log;

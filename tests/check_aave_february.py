@@ -48,20 +48,26 @@ class ArchivedBlocks(ThreadingHTTPServer):
         return self.responses[identifier(method, params)]
 
 
-def verify(server, rows):
+def verify(server, rows, expected_mode="paper-trading"):
     from aave_paper import ETH_USD, USDC_USD
     from protocol_quotes import ROUTER, SUSDE, UNIV2
 
     head = rows[0]
-    assert head["settings"]["mode"] == "paper-trading" and head["start_block"]["hash"] == BLOCK
-    assert any((e.get("block") or {}).get("number") == FIRST + 1 for e in rows[1:])
+    assert head["settings"]["mode"] == expected_mode and head["start_block"]["hash"] == BLOCK
+    next_header = server.read("eth_getBlockByNumber", [hex(FIRST + 1), False])
+    assert next_header["parentHash"] == BLOCK
+    events = rows[1:]
+    assert [(e["kind"], e["block"]["hash"]) for e in events] == [
+        ("end_block", BLOCK), ("log", next_header["hash"]), ("log", next_header["hash"]),
+        ("end_block", next_header["hash"])]
+    assert [events[i]["decision"]["action"] for i in (0, 3)] == ["hold", "hold"]
     receipt = server.read("eth_getTransactionReceipt", [TX])
     assert receipt["blockHash"] == BLOCK and int(receipt["gasUsed"], 16) == 2_334_659
     assert int(receipt["effectiveGasPrice"], 16) == 91_082_168
 
-    def call(contract, selector, *args):
+    def call(contract, selector, *args, block=BLOCK):
         raw = server.read("eth_call", [dict(to=contract, data=calldata(selector, *args)),
-                                       dict(blockHash=BLOCK, requireCanonical=True)])
+                                       dict(blockHash=block, requireCanonical=True)])
         return words(raw, (len(raw) - 2) // 64)
 
     gas_wei = int(receipt["gasUsed"], 16) * int(receipt["effectiveGasPrice"], 16)
@@ -87,6 +93,14 @@ def verify(server, rows):
     assert head["opening_costs"] == dict(gas_usdc=str(gas), protocol_fee_usdc=str(fee), slippage_usdc=str(impact))
     ltv = Fraction(debt, int(head["initial_oracle_collateral_usdc"]))
     assert abs(ltv - Fraction(3, 5)) <= Fraction(1, 1000)
+    assert events[0]["position"] == head["initial_position"]
+    pool, usdc = "0x87870bca3f3fd6335c3f4ce8392d69350b4fa4e2", "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"
+    first_debt = call(pool, "386497fd", int(usdc, 16))[0]
+    next_debt = call(pool, "386497fd", int(usdc, 16), block=next_header["hash"])[0]
+    first_supply = call(pool, "d15e0053", int(PT, 16))[0]
+    next_supply = call(pool, "d15e0053", int(PT, 16), block=next_header["hash"])[0]
+    assert int(events[-1]["position"]["debt_usdc"]) == -(-debt * next_debt // first_debt)
+    assert int(events[-1]["position"]["collateral_pt"]) == pt * next_supply // first_supply
     print(f"Aave PT-5FEB2026 {FIRST}–{FIRST+1}, LTV={float(ltv):.9f}, расходы {head['opening_costs']}")
 
 
