@@ -53,6 +53,8 @@ python3 -B tests/aave_upgrade_history_test.py --binary build/defi-risk-engine
 
 В архиве Morpho десять соседних блоков 22 720 446–455. Состояния рынка, начисление долга и две котировки выхода привязаны к блокам. В этом демонстрационном наборе расходы и входная покупка моделируются. Архив Aave проверяет другую операцию: чтение открытой позиции, её залога, долга, LT и HF на десяти блоках и продолжение работы после смены ревизии 11→12. [Данные Morpho](../data/protocol_morpho/README.md) · [Данные Aave](../data/protocol_aave/README.md)
 
+В сетевом paper-прогоне Morpho было 61 решение. При полной загрузке максимальная ставка AdaptiveCurveIRM равна четырём максимальным ставкам при целевой загрузке, или 253 678 335 868 в единицах WAD за секунду. За 16 часов долг по формуле Morpho растёт на 1,47191455%. При LLTV 0,915 и depeg 5% верхняя граница LTV равна 0,85664098. Оценка 0,03% в обосновании FR-RISK-15 расходится с этим расчётом. Команда `ctest --test-dir build -R Network.MainnetPaperArchive -V` проверяет границу по журналу. [Константы AdaptiveCurveIRM](https://github.com/morpho-org/morpho-blue-irm/blob/main/src/adaptive-curve-irm/libraries/ConstantsLib.sol) · [Формула ставки](https://github.com/morpho-org/morpho-blue-irm/blob/main/src/adaptive-curve-irm/AdaptiveCurveIrm.sol) · [Запись прогона](../data/protocol_morpho/paper-26578486-v1/README.md)
+
 ## 5. Объяснить ограничения модели
 
 На трёх фиксированных синтетических наборах при 200 000 траекторий все 300 из 300 оценок каждого набора попали в допуск до обоих концов независимого интервала. При окне оракула 900 с самый долгий из 900 расчётов занял 0,814 с. Это проверяет вычисление заданной модели.

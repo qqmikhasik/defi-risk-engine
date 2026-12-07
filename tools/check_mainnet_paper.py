@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""FR-MODE-02, FR-RISK-11. Независимая сверка реальной записи paper для PT/USDC."""
+"""FR-MODE-02, FR-RISK-11/15. Независимая сверка реальной записи paper для PT/USDC."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import gzip
@@ -92,6 +92,15 @@ def verify(paper, replay, reference, recording):
     assert head["initial_position"]["open"] and all(e["position"]["open"] for e in events)
     by_hash = {e["block"]["hash"]: e for e in blocks}
     assert len(reference) == len({r["hash"] for r in reference}) == 10
+    # Независимый целочисленный расчёт процентов Morpho за 16 часов в WAD.
+    max_rate = 4 * (2 * WAD // (365 * 86400))
+    first_term = max_rate * (16 * 3600)
+    second_term = first_term * first_term // (2 * WAD)
+    third_term = second_term * first_term // (3 * WAD)
+    expected_upper = 0.915 * 0.95 * WAD / (WAD + first_term + second_term + third_term)
+    decisions = [e["decision"] for e in events if e["decision"]]
+    assert len(decisions) == 61
+    assert all(abs(d["upper_ltv"] - expected_upper) < 1e-12 for d in decisions)
     for r in reference:
         e = by_hash[r["hash"]]
         position, decision = e["position"], e["decision"]
