@@ -50,21 +50,55 @@ UInt256 value_usdc(const AavePoint& o, const UInt256& collateral) {
 
 class AaveQuotes final : public EventSource {
 public:
+    explicit AaveQuotes(const std::map<std::uint64_t, AavePoint>& canonical) : canonical_(canonical) {}
     const AavePoint* current{};
     std::function<QuoteResponse(const QuoteRequest&)> rpc_quote;
     std::optional<Event> next() override { return {}; }
     QuoteResponse quote(const QuoteRequest& request) override {
         if (!current || current->block != request.block || !current->trading) return {};
-        if (rpc_quote) return rpc_quote(request);
-        for (const auto& q : current->trading->quotes) {
-            if (q.leg != request.leg) continue;
-            if (q.amount_in == request.amount_in) return {q.amount_out, {}, false};
-            if (q.synthetic_rate)
-                return {request.amount_in * q.amount_out / q.amount_in, {}, false};
+        auto response = rpc_quote ? rpc_quote(request) : fixed_quote(*current, request);
+        if (rpc_quote && response.amount_out && response.oracle_amount_out && *response.oracle_amount_out != 0) {
+            confirmed_[request.block.hash][{request.leg, request.amount_in}] =
+                {request.block, *response.amount_out, *response.oracle_amount_out};
+        }
+        return response;
+    }
+    std::optional<HistoricalQuote> previous_quote(const QuoteRequest& request) override {
+        auto hash = request.block.parent_hash;
+        auto prior = canonical_.lower_bound(request.block.number);
+        while (prior != canonical_.begin()) {
+            const auto& row = (--prior)->second;
+            if (row.block.hash != hash) break;
+            if (rpc_quote) {
+                const auto block = confirmed_.find(hash);
+                if (block != confirmed_.end()) {
+                    const auto quote = block->second.find({request.leg, request.amount_in});
+                    if (quote != block->second.end()) return quote->second;
+                }
+            } else {
+                auto quote = fixed_quote(row, request);
+                if (quote.amount_out && quote.oracle_amount_out)
+                    return HistoricalQuote{row.block, *quote.amount_out, *quote.oracle_amount_out};
+            }
+            hash = row.block.parent_hash;
         }
         return {};
     }
-    std::optional<HistoricalQuote> previous_quote(const QuoteRequest&) override { return {}; }
+private:
+    const std::map<std::uint64_t, AavePoint>& canonical_;
+    std::map<std::string, std::map<std::pair<ExchangeLeg, UInt256>, HistoricalQuote>> confirmed_;
+    static QuoteResponse fixed_quote(const AavePoint& row, const QuoteRequest& request) {
+        if (!row.trading) return {};
+        const AaveQuote* rate{};
+        for (const auto& q : row.trading->quotes) {
+            if (q.leg != request.leg) continue;
+            if (q.synthetic_rate) rate = &q;
+            else if (q.amount_in == request.amount_in)
+                return {q.pool_missing ? std::nullopt : std::optional{q.amount_out}, q.oracle_amount_out, q.pool_missing};
+        }
+        if (rate) return {request.amount_in * rate->amount_out / rate->amount_in, {}, false};
+        return {};
+    }
 };
 
 // Величины до ликвидации, в базовых единицах Aave (USD, 8 знаков).
@@ -179,10 +213,18 @@ public:
         const auto reply = line();
         if (!reply || *reply == "QUOTE\t-") return {};
         std::istringstream in(*reply);
-        std::string type, out, fee, slip, extra;
-        if (!(in >> type >> out >> fee >> slip) || type != "QUOTE" || in >> extra)
+        std::string type, out, fee, slip, oracle, missing, extra;
+        if (!(in >> type >> out >> fee >> slip) || type != "QUOTE")
             throw std::runtime_error("Не удалось прочитать котировку Aave");
-        QuoteResponse result{UInt256(out), {}, false};
+        QuoteResponse result;
+        if (out != "-") result.amount_out = UInt256(out);
+        if (in >> oracle) {
+            if (!(in >> missing) || (missing != "0" && missing != "1") || in >> extra)
+                throw std::runtime_error("Не удалось прочитать источник оценки Aave");
+            result.pool_missing = missing == "1";
+            if (oracle != "-") result.oracle_amount_out = UInt256(oracle);
+            if (result.pool_missing && result.amount_out) throw std::runtime_error("Противоречивая котировка Aave");
+        }
         result.included_costs.protocol_fee = UInt256(fee);
         result.included_costs.slippage = UInt256(slip);
         return result;
@@ -259,10 +301,12 @@ AavePoint point(const std::string& line) {
         auto& market = trading.market;
         trading.borrow_index = UInt256(index);
         trading.supply_index = read_amount(in);
-        if (!(in >> market.borrow_apr >> market.pt_yield) || !std::isfinite(market.borrow_apr) ||
-            !std::isfinite(market.pt_yield) || market.borrow_apr < 0 ||
+        std::string pt_yield;
+        if (!(in >> market.borrow_apr >> pt_yield) || !std::isfinite(market.borrow_apr) || market.borrow_apr < 0 ||
             trading.supply_index == 0 || trading.borrow_index == 0)
             throw std::invalid_argument("Недопустимый индекс или ставка резерва Aave");
+        trading.has_pt_yield = pt_yield != "-";
+        if (trading.has_pt_yield) market.pt_yield = finite_number(pt_yield, "доходность PT");
         market.debt_rate = market.borrow_apr / (365.0 * 86400);
         market.rebalance_cost = read_amount(in); market.costs.protocol_fee = read_amount(in);
         market.costs.gas = read_amount(in); market.costs.slippage = read_amount(in);
@@ -282,11 +326,19 @@ AavePoint point(const std::string& line) {
         if (!(in >> count) || count > 1024) throw std::invalid_argument("Число котировок Aave вне диапазона");
         for (unsigned i = 0; i < count; ++i) {
             unsigned leg{}, synthetic{};
-            if (!(in >> leg >> synthetic) || leg > 4 || synthetic > 1)
+            if (!(in >> leg >> synthetic) || leg > 4 || synthetic > 3)
                 throw std::invalid_argument("Неверное направление обмена Aave");
             auto amount_in = read_amount(in), amount_out = read_amount(in);
             if (amount_in == 0) throw std::invalid_argument("Нулевой вход котировки Aave");
-            trading.quotes.push_back({static_cast<ExchangeLeg>(leg), amount_in, amount_out, synthetic != 0});
+            AaveQuote quote{static_cast<ExchangeLeg>(leg), amount_in, amount_out, synthetic == 1};
+            if (synthetic >= 2) {
+                quote.pool_missing = synthetic == 3;
+                std::string oracle;
+                if (!(in >> oracle) || (quote.pool_missing && amount_out != 0))
+                    throw std::invalid_argument("Противоречивая оценка пула Aave");
+                if (oracle != "-") quote.oracle_amount_out = UInt256(oracle);
+            }
+            trading.quotes.push_back(std::move(quote));
         }
     }
     if (in >> extra) {
@@ -318,7 +370,8 @@ int run_aave_points(const RunSettings& s, const std::string& version, const std:
         if (stop_requested()) return 0;
         throw std::invalid_argument("Нет начального состояния позиции Aave");
     }
-    AaveQuotes quotes;
+    std::map<std::uint64_t, AavePoint> canonical;
+    AaveQuotes quotes(canonical);
     quotes.rpc_quote = rpc_quote;
     Costs opening_costs;
     std::unique_ptr<Execution> execution;
@@ -343,7 +396,7 @@ int run_aave_points(const RunSettings& s, const std::string& version, const std:
     EventEngine engine(quotes, *execution, [&](const Position& p, const Event& e, const std::optional<ExitQuote>& q) {
         if (e.kind == EventKind::log) return std::optional<RiskAssessment>{};
         const auto& o = *quotes.current;
-        if (!o.trading || !o.upper_wad || o.maturity == 0)
+        if (!o.trading || !o.trading->has_pt_yield || !o.upper_wad || o.maturity == 0)
             return std::optional<RiskAssessment>{};
         const double upper = finite_number(o.upper_wad->str(), "граница Aave") / 1e18;
         auto risk = market_risk(quotes, o.trading->market, o.maturity, s, p, e, q, {}, upper);
@@ -369,7 +422,6 @@ int run_aave_points(const RunSettings& s, const std::string& version, const std:
     if (observation->rate_wad) std::cout << "Фактор риска: изменение ставки дисконта Aave.\n";
     std::uint64_t sequence = 0;
     std::optional<AavePoint> previous;
-    std::map<std::uint64_t, AavePoint> canonical;
     // Между сделками обе суммы считаются от одного исходного индекса без накопления округлений.
     struct AccrualBase { Position balances; UInt256 debt_index, supply_index; };
     AccrualBase base{initial, 1, 1};

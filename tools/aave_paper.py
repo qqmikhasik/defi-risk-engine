@@ -7,7 +7,7 @@ import sys
 
 from aave_source import POOL, PROVIDER, USDC
 from protocol_oracle_history import MARKET, PT, SY, YT, calldata, words
-from protocol_quotes import BALANCER, ROUTER, SUSDE, call_at, quote_leg, stable_pool
+from protocol_quotes import BALANCER, ROUTER, SUSDE, call_at, deployed_pools, quote_with_oracle, susde_usdc_price
 from protocol_snapshot import address
 
 GAS_TX = "0x892efc8cc7912d8b1c9a578a7b5df8524251e1ccf51eb6959486f57b2aaa5806"
@@ -72,10 +72,19 @@ def gas_reference(rpc):
 
 def execution_inputs(rpc, header, pt, borrow_rate, maturity):
     bh = header["hash"]
-    if pt != PT or call_at(rpc, bh, MARKET, "2c8ce6bc", [], 3) != [int(a, 16) for a in (SY, PT, YT)]:
-        raise ValueError("Состав рынка Pendle не подтверждён")
-    if call_at(rpc, bh, MARKET, "e184c9be", [], 1)[0] != maturity:
-        raise ValueError("Срок PT расходится с линейным адаптером Aave")
+    if pt != PT:
+        raise ValueError("Неизвестный маршрут PT Aave")
+    try:
+        tokens = call_at(rpc, bh, MARKET, "2c8ce6bc", [], 3)
+    except ValueError:
+        if deployed_pools(rpc, bh, (MARKET,)):
+            raise
+        tokens = None
+    if tokens is not None:
+        if tokens != [int(a, 16) for a in (SY, PT, YT)]:
+            raise ValueError("Состав рынка Pendle не подтверждён")
+        if call_at(rpc, bh, MARKET, "e184c9be", [], 1)[0] != maturity:
+            raise ValueError("Срок PT расходится с линейным адаптером Aave")
     number, gas_units, price, initiator = gas_reference(rpc)
     if int(header["number"], 16) < number:
         raise ValueError("До блока образца нет подтверждённой оценки газа атомарной операции Aave")
@@ -96,40 +105,58 @@ def execution_inputs(rpc, header, pt, borrow_rate, maturity):
         feeds.append(value)
     gas = -(-(gas_units * price * feeds[0] * UNIT) // (WAD * feeds[1]))
     redeem, = call_at(rpc, bh, ROUTER, "09fa708a", [int(YT, 16), WAD, int(SUSDE, 16)], 1)
-    state = call_at(rpc, bh, MARKET, "794052f3", [0], 9)
+    pt_yield = None if tokens is None else math.expm1(call_at(rpc, bh, MARKET, "794052f3", [0], 9)[-1]/WAD)
     return dict(borrow_index=call_at(rpc,bh,POOL,"386497fd",[int(USDC,16)],1)[0],
                 supply_index=call_at(rpc,bh,POOL,"d15e0053",[int(pt,16)],1)[0],
-                borrow_apr=borrow_rate/10**27, pt_yield=math.expm1(state[-1]/WAD),
+                borrow_apr=borrow_rate/10**27, pt_yield=pt_yield,
                 gas=gas, protocol_fee=0, slippage=0, rebalance_cost=gas,
                 redemption_num=redeem, redemption_den=WAD, quotes=[])
 
 
-@lru_cache(maxsize=128)
-def reference_quotes(rpc, block):
-    pool, _ = stable_pool(rpc, block)
-    if pool != BALANCER:
-        raise ValueError("Расходы маршрута проверены только для лидирующего пула Balancer")
-    fee, = call_at(rpc, block, pool, "55c67628", [], 1)
-    quote = lambda leg, size: int(quote_leg(rpc, block, MARKET, leg, size)["amount_out"])
-    return fee, quote("usdc_to_base",UNIT), quote("base_to_usdc",WAD), quote("base_to_pt",WAD), quote("pt_to_base",WAD)
+@lru_cache(maxsize=64)
+def oracle_prices(rpc, block):
+    oracle = address(call_at(rpc, block, PROVIDER, "fca513a8", [], 1)[0])
+    # Цены AaveOracle выражены в одних базовых единицах; PT и sUSDe имеют по 18 знаков.
+    pt, usd = (call_at(rpc, block, oracle, "b3596f07", [int(token, 16)], 1)[0] for token in (PT, USDC))
+    if min(pt, usd) == 0:
+        raise ValueError("Цена одного из токенов маршрута в AaveOracle равна нулю")
+    return Fraction(pt * UNIT, usd * WAD), susde_usdc_price(rpc, block)
+
+
+@lru_cache(maxsize=512)
+def market_quote(rpc, block, leg, amount):
+    pt_usdc, base_usdc = oracle_prices(rpc, block)
+    return quote_with_oracle(rpc, block, MARKET, leg, amount, pt_usdc=pt_usdc, base_usdc=base_usdc)
 
 
 def execution_quote(rpc, block, leg, amount):
     if amount <= 0:
         raise ValueError("Ожидается положительный объём сделки Aave")
-    rate, sample_buy, sample_sell, sample_pt, sample_base = reference_quotes(rpc, block)
-    result = int(quote_leg(rpc, block, MARKET, leg, amount)["amount_out"])
-    base_price = Fraction(sample_sell, WAD)
+    quote = market_quote(rpc, block, leg, amount)
+    oracle = quote.get("oracle_amount_out") or "-"
+    if quote.get("pool_missing"):
+        return ["-", 0, 0, oracle, 1]
+    result = int(quote["amount_out"])
     if leg == "redeem_pt":
-        return result, 0, 0
-    if leg == "usdc_to_base":
-        fee = -(-amount * rate // WAD)
-        slip = amount - Fraction(result*UNIT,sample_buy)
-    elif leg == "base_to_usdc":
-        fee = int(-(-amount * rate // WAD) * base_price)
-        slip = amount * base_price - result
+        return result, 0, 0, oracle, 0
+    if leg in ("usdc_to_base", "base_to_usdc"):
+        if quote["pool"] != BALANCER:
+            raise ValueError("Расходы маршрута проверены только для лидирующего пула Balancer")
+        rate, = call_at(rpc, block, BALANCER, "55c67628", [], 1)
+        input_fee = -(-amount * rate // WAD)
+        if leg == "usdc_to_base":
+            fee = input_fee
+            sample = int(market_quote(rpc, block, leg, UNIT)["amount_out"])
+            slip = amount - Fraction(result*UNIT, sample)
+        else:
+            price = Fraction(int(market_quote(rpc, block, leg, WAD)["amount_out"]), WAD)
+            fee = int(input_fee * price)
+            slip = amount * price - result
     else:
         buying = leg == "base_to_pt"
+        sample = int(market_quote(rpc, block, leg, WAD)["amount_out"])
+        base_sale = market_quote(rpc, block, "base_to_usdc", WAD)
+        base_price = oracle_prices(rpc, block)[1] if base_sale.get("pool_missing") else Fraction(int(base_sale["amount_out"]), WAD)
         args = [int(MARKET,16),int(SUSDE,16),amount] if buying else [int(MARKET,16),amount,int(SUSDE,16)]
         answer = call_at(rpc,block,ROUTER,"26e44ccf" if buying else "31562d05",args,5)
         if answer[0] != result:
@@ -138,9 +165,9 @@ def execution_quote(rpc, block, leg, amount):
         # previewRedeem(sUSDe, netSyFee) учитывает единицы SY и базового токена.
         fee_base, = call_at(rpc,block,SY,"cbe52ae3",[int(SUSDE,16),sy],1)
         fee = int(fee_base * base_price)
-        slip = ((amount-Fraction(result*WAD,sample_pt)) if buying else
-                (Fraction(amount*sample_base,WAD)-result)) * base_price
-    return result, fee, max(0,int(slip))
+        slip = ((amount-Fraction(result*WAD,sample)) if buying else
+                (Fraction(amount*sample,WAD)-result)) * base_price
+    return result, fee, max(0,int(slip)), oracle, 0
 
 
 def quote_requests(rpc, pt, record, checkpoint=None):
