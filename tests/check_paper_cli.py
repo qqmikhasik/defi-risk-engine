@@ -273,6 +273,6 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as scratch:
         binary, root = (Path(arg).resolve() for arg in sys.argv[1:])
         base = Path(scratch)
-        header, events = exercise(binary, root, base)
+        baseline_header, baseline_events = exercise(binary, root, base)
         for stop in (signal.SIGINT, signal.SIGTERM):
-            exercise_signal(binary, root, base / stop.name, stop, header, events)
+            exercise_signal(binary, root, base / stop.name, stop, baseline_header, baseline_events)
