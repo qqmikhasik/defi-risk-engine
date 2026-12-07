@@ -22,6 +22,7 @@ struct JournalContext {
     std::string provenance;                ///< Источник рыночных данных и условия имитации.
     std::optional<std::int64_t> calibration_days;  ///< Длина окна для модели TWAP этого рынка.
     BlockRef start_block;                  ///< Блок исходного снимка.
+    std::optional<UInt256> initial_morpho_liquidity;  ///< Доступный USDC при оценке по образцу Morpho.
     Costs opening_costs;                  ///< Расходы на открытие виртуальной позиции.
     Position initial_position;            ///< Исходные балансы после открытия.
     std::optional<UInt256> initial_oracle_value_of_collateral;  ///< Оценка исходного залога.

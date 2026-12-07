@@ -185,7 +185,7 @@ def snapshot(rpc, market_id, account, block, *, canonical_header=None):
     out = dict(block_number=number, block_hash=block_hash, parent_hash=hex_input(header["parentHash"], 32),
                timestamp=timestamp, market_id=market_id, account=account, loan_token=loan, collateral_token=token,
                oracle=oracle, irm=irm, oracle_price=str(price), total_borrow_assets=str(state[2]),
-               total_borrow_shares=str(state[3]), borrow_shares=str(shares), collateral=str(collateral),
+               available_borrow_assets=str(state[0] - state[2]), total_borrow_shares=str(state[3]), borrow_shares=str(shares), collateral=str(collateral),
                last_update=state[4], borrow_rate_wad=str(rate), lltv_wad=str(params[4]),
                oracle_type="unknown", oracle_runtime_sha256=digest)
     if digest == ORACLE_SHA:

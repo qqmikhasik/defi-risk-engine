@@ -359,6 +359,12 @@ std::string encode_header(const RunSettings& settings, const JournalContext& con
     header.add("initial_oracle_collateral_usdc",
                optional_amount(context.initial_oracle_value_of_collateral));
     header.add("opening_costs", encode_costs(context.opening_costs));
+    if (context.initial_morpho_liquidity) {
+        header.add("available_borrow_usdc", amount(*context.initial_morpho_liquidity));
+        header.add("opening_gas_basis", json_string("Модельная оценка: 990824 gas из открытия "
+                   "PT-sUSDe-31JUL2025, блок 22516665, tx "
+                   "0x2c8dacd99129738f820f25fc41fcc5ca20cc5b927d73e1798723bbad6c5fe097"));
+    }
     header.add("token_amounts", "\"minimal_units\"");
     return std::move(header).finish();
 }
