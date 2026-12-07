@@ -88,6 +88,17 @@ def check(binary, root):
         assert int(events[-1]["position"]["debt_usdc"]) > int(events[0]["position"]["debt_usdc"])
         assert replay() == journal
 
+        config = dest / "defaults.conf"
+        config.write_text(f"mode=backtest\nmarket={snapshots[0]['market_id']}\ncapital=1000\n"
+                          "dataset=historical-morpho-v1.manifest\n", encoding="utf-8")
+        proc = subprocess.run([str(binary), "--config", str(config)], cwd=dest,
+                              capture_output=True, text=True, timeout=30)
+        assert proc.returncode == 0, proc.stderr
+        with gzip.open(dest / "decisions.jsonl.gz", "rt", encoding="utf-8") as log:
+            defaults = json.loads(next(log))["settings"]
+        assert defaults == {**header["settings"], "target_ltv": .8}
+        assert defaults["epsilon"] == .0001 and defaults["depeg"] is None and defaults["interval_minutes"] == 10
+
 
 if __name__ == "__main__":
     check(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve())

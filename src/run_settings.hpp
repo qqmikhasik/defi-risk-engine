@@ -34,5 +34,6 @@ struct RunSettings {
 RunSettings read_settings(const std::filesystem::path& path);
 
 /// Число без пробелов и посторонних символов в конце.
-double finite_number(const std::string& value, const std::string& parameter);
+double finite_number(const std::string& value, const std::string& parameter,
+                     const std::string& expectation = "требуется конечное число");
 }

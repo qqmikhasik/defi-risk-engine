@@ -33,11 +33,11 @@ UInt256 usdc(const std::string& value) {
 }
 }
 
-double finite_number(const std::string& value, const std::string& parameter) {
+double finite_number(const std::string& value, const std::string& parameter, const std::string& expectation) {
     double v{};
     auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), v);
     if (error != std::errc{} || end != value.data() + value.size() || !std::isfinite(v))
-        throw std::invalid_argument(parameter + ": требуется конечное число");
+        throw std::invalid_argument(parameter + ": " + expectation);
     return v;
 }
 std::map<std::string, std::string> read_fields(const std::filesystem::path& path) {
@@ -77,8 +77,10 @@ RunSettings read_settings(const std::filesystem::path& path) {
     };
     auto fraction = [&](const std::string& key, double fallback) {
         if (!fields.contains(key)) return fallback;
-        auto v = finite_number(get(key), key);
-        if (v < 0 || v >= 1) throw std::invalid_argument(key + ": диапазон [0,1)");
+        const bool positive = key == "epsilon";
+        const std::string range = positive ? "диапазон (0,1)" : "диапазон [0,1)";
+        const auto v = finite_number(get(key), key, range);
+        if (v < 0 || v >= 1 || (positive && v == 0)) throw std::invalid_argument(key + ": " + range);
         return v;
     };
     RunSettings s;
@@ -101,12 +103,12 @@ RunSettings read_settings(const std::filesystem::path& path) {
     if (fields.contains("recording")) s.recording = path.parent_path() / get("recording");
     s.journal = fields.contains("journal") ? std::filesystem::path(get("journal")) : "decisions.jsonl.gz";
     s.target = fraction("target", .8); s.epsilon = fraction("epsilon", .0001);
-    if (s.epsilon == 0) throw std::invalid_argument("epsilon: диапазон (0,1)");
     s.has_depeg = fields.contains("depeg"); s.depeg = fraction("depeg", 0);
     if (fields.contains("interval_minutes")) {
-        auto v = finite_number(get("interval_minutes"), "interval_minutes");
+        const std::string range = "целое в диапазоне [1,4294967295]";
+        auto v = finite_number(get("interval_minutes"), "interval_minutes", range);
         if (v != std::floor(v) || v < 1 || v > 4294967295.)
-            throw std::invalid_argument("interval_minutes: целое в диапазоне [1,4294967295]");
+            throw std::invalid_argument("interval_minutes: " + range);
         s.interval_minutes = static_cast<unsigned>(v);
     }
     require_distinct_paths(path, s.journal);

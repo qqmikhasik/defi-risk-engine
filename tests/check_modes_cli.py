@@ -10,8 +10,9 @@ import sys
 import tempfile
 import threading
 
-from check_network_cli import EthereumFixture, MARKET, header, observation
-from market_stream import Delivery, reply_to_stdout, records_from_stdin, wire_event
+from aave_cli_test import create_fixture
+from check_network_cli import EthereumFixture, MARKET, header, observation, record_scenario
+from market_stream import Delivery, Recorder, reply_to_stdout, records_from_stdin, wire_event
 
 
 ACCOUNT = "0x" + "15" * 20
@@ -31,6 +32,21 @@ def live_observation(block, debt):
     return snapshot
 
 
+def twap_snapshot(block, oracle):
+    """Единичная цена, постоянная ставка и индексы для проверки настроек через wire."""
+    row = observation(block)
+    row.update(oracle_type=oracle, twap_seconds=900, twap_cumulative_before=0,
+               twap_cumulative_now=0, twap_sy_index=PT_UNIT, twap_py_index=PT_UNIT,
+               twap_index_cached=0, twap_scale=PT_UNIT)
+    if oracle == "meta_pendle_twap":
+        row.update(reserve_price=PT_UNIT**2, meta_backup_numerator=PT_UNIT,
+                   meta_backup_denominator=1, meta_active="primary", meta_primary="primary")
+    if oracle == "ojo_pt_feed":
+        row.update(hybrid_twap=PT_UNIT, hybrid_linear=PT_UNIT, hybrid_discount=0,
+                   hybrid_twap_at=block.timestamp, hybrid_linear_at=block.timestamp, hybrid_active="twap")
+    return row
+
+
 def serve_synthetic_transport():
     """Подменяет чтение сети на границе wire, сохраняя CLI и риск-движок C++."""
     mode = None
@@ -45,7 +61,9 @@ def serve_synthetic_transport():
             if market != MARKET:
                 raise ValueError("Неизвестный рынок синтетического теста")
             initial = header(100)
-            if mode == "live":
+            if oracle := os.environ.get("DRE_TEST_TWAP_ORACLE"):
+                snapshot = twap_snapshot(initial, oracle)
+            elif mode == "live":
                 snapshot = live_observation(initial, 500_000)
                 if os.environ.get("DRE_TEST_WIRE_SCENARIO") == "recommendations":
                     rounds = iter(((101, 500_000), (102, 750_000), (103, 250_000), (104, 0)))
@@ -127,7 +145,9 @@ def check_settings(binary, examples, directory, environment):
         expect_error(run_config(binary, run_dir, {**settings, "market": f"{settings['market']},{MARKET}"},
                                 environment), "market", "один рынок")
         numeric = [("target", "1", "диапазон"), ("depeg", "-0.1", "диапазон"),
-                   ("epsilon", "0", "диапазон"), ("epsilon", "1", "диапазон"),
+                   ("epsilon", "0", "(0,1)"), ("epsilon", "1", "(0,1)"),
+                   ("epsilon", "-0.1", "(0,1)"), ("target", "1e999", "[0,1)"),
+                   ("depeg", "nan", "[0,1)"), ("interval_minutes", "inf", "[1,4294967295]"),
                    ("interval_minutes", "0", "диапазоне"),
                    ("interval_minutes", "1.5", "целое"),
                    ("interval_minutes", "4294967296", "диапазоне")]
@@ -154,6 +174,50 @@ def check_settings(binary, examples, directory, environment):
         }
 
 
+def check_other_defaults(binary, directory, environment):
+    block = header(100)
+    pt, aave_input = create_fixture(directory)
+    for oracle in ("aave", "pendle_pt_to_asset_twap", "meta_pendle_twap", "ojo_pt_feed"):
+        market = "aave-v3:" + pt if oracle == "aave" else MARKET
+        recording = directory / (oracle + ".jsonl")
+        if oracle != "aave":
+            with Recorder(recording) as stream:
+                stream.stage(["INIT"], wire_event(Delivery("start", block, observation=twap_snapshot(block, oracle))))
+                for leg in ("usdc_to_base", "base_to_pt"):
+                    stream.stage(["QUOTE", block.hash, leg, "5000000"], ["QUOTE", "5000000", "-", "0"])
+                stream.accept()
+        for mode in ("backtest", "paper-trading", "live"):
+            run_dir = directory / (oracle + "-" + mode)
+            run_dir.mkdir()
+            fields = {"mode": mode, "market": market}
+            fields.update({"account": ACCOUNT} if mode == "live" else {"capital": "1"})
+            if mode != "backtest":
+                fields["rpc"] = "https://example.invalid"
+            if oracle == "aave":
+                fields["dataset" if mode == "backtest" else "recording"] = aave_input
+            elif mode == "backtest":
+                fields["recording"] = recording
+            wire = {**environment, "DRE_TEST_TWAP_ORACLE": oracle} if mode != "backtest" and oracle != "aave" else None
+            required = ("mode", "market", "account" if mode == "live" else "capital")
+            for key in required:
+                incomplete = fields.copy()
+                del incomplete[key]
+                expect_error(run_config(binary, run_dir, incomplete, wire), key, "обязател")
+            for key, invalid, limit in (("target", "1", "[0,1)"), ("epsilon", "-1", "(0,1)"),
+                                        ("interval_minutes", "0", "[1,4294967295]")):
+                expect_error(run_config(binary, run_dir, {**fields, key: invalid}, wire), key, limit)
+            result = run_config(binary, run_dir, fields, wire)
+            assert result.returncode == 0, (oracle, mode, result.stderr)
+            with gzip.open(run_dir / "decisions.jsonl.gz", "rt", encoding="utf-8") as journal:
+                actual = json.loads(next(journal))["settings"]
+            expected = dict(mode=mode, market=market, account=fields.get("account"), depeg=None,
+                            capital_usdc="0" if mode == "live" else "1000000", target_ltv=.8,
+                            interval_minutes=10, epsilon=.0001)
+            if oracle != "aave":
+                expected.update(twap_horizon_seconds=10800, twap_paths=200000, twap_seed=0, calibration_days=14)
+            assert actual == expected, (oracle, mode, actual)
+
+
 class MissingMarketNode(EthereumFixture):
     def response(self, method, params):
         if method == "eth_getStorageAt":
@@ -175,7 +239,11 @@ def check_unknown_markets(binary, examples, directory):
     settings = base_settings(examples)
     bad_backtest = {**settings.pop("backtest"), "market": "absent-market"}
     expect_error(run_config(binary, directory, bad_backtest), "absent-market", "100", "не найден")
-    from aave_cli_test import create_fixture
+    delivery = directory / "wrong-market.jsonl"
+    record_scenario(delivery)
+    replay = {**bad_backtest, "market": UNKNOWN_MARKET, "recording": delivery}
+    del replay["dataset"]
+    expect_error(run_config(binary, directory, replay), UNKNOWN_MARKET, "блоке 100", "не найден")
     _,dataset=create_fixture(directory)
     unknown_aave="aave-v3:0x"+"41"*20
     expect_error(run_config(binary,directory,{"mode":"backtest","capital":"100",
@@ -236,5 +304,8 @@ if __name__ == "__main__":
             binary, examples = (Path(argument).resolve() for argument in sys.argv[1:])
             environment = transport_environment(directory / "transport")
             check_settings(binary, examples, directory, environment)
+            extra = directory / "other-markets"
+            extra.mkdir()
+            check_other_defaults(binary, extra, environment)
             check_unknown_markets(binary, examples, directory)
             check_recommendations(binary, directory, environment)

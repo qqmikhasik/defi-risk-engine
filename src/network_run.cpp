@@ -477,6 +477,10 @@ public:
                 character = static_cast<char>(character - 'A' + 'a');
             }
         }
+        if (replay && initial.market_id != selected_market) {
+            throw std::invalid_argument("Рынок " + settings.market + " не найден на блоке " +
+                                        std::to_string(start.number));
+        }
         if (initial.market_id != selected_market || initial.loan_token != kUsdc) {
             throw std::invalid_argument("Входной снимок не содержит выбранный рынок Morpho PT/USDC");
         }
