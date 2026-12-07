@@ -235,7 +235,7 @@ def trading_fields(row, synthetic):
         return ["-"]
     names = ("borrow_index", "supply_index", "borrow_apr", "pt_yield", "rebalance_cost",
              "protocol_fee", "gas", "slippage", "redemption_num", "redemption_den")
-    fields = [market[k] for k in names]
+    fields = ["-" if k == "pt_yield" and market[k] is None else market[k] for k in names]
     legs = ("pt_to_base", "base_to_usdc", "usdc_to_base", "base_to_pt", "redeem_pt")
     quotes = market["quotes"]
     if len(quotes) > 1024:
@@ -245,10 +245,17 @@ def trading_fields(row, synthetic):
     fields.append(len(quotes))
     for q in quotes:
         rate = q["kind"] == "synthetic_rate"
-        if ((rate and not synthetic) or q["kind"] not in ("exact", "synthetic_rate")
-                or q["amount_in"] <= 0 or q["amount_out"] < 0):
+        missing = q["kind"] == "pool_missing"
+        oracle = q.get("oracle_amount_out")
+        amount = q.get("amount_out")
+        if ((rate and not synthetic) or q["kind"] not in ("exact", "synthetic_rate", "pool_missing")
+                or q["amount_in"] <= 0 or (amount is None) != missing or
+                (amount is not None and amount < 0) or (oracle is not None and (oracle <= 0 or rate))):
             raise ValueError("непригодная котировка Aave")
-        fields.extend((legs.index(q["leg"]), int(rate), q["amount_in"], q["amount_out"]))
+        kind = 3 if missing else 2 if oracle is not None else int(rate)
+        fields.extend((legs.index(q["leg"]), kind, q["amount_in"], amount or 0))
+        if kind >= 2:
+            fields.append(oracle if oracle is not None else "-")
     return fields
 
 

@@ -77,14 +77,14 @@ CTest `Aave.ArchivedPaperOpening` подаёт публичные ответы �
 HTTP-узел закрепляет `latest` за архивным блоком. В файле
 [opening-22470514.json.gz](opening-22470514.json.gz) сохранены ответы, включая
 использованные поля receipt и заголовков. Первая команда выполняет офлайн-проверку,
-вторая повторяет чтения и обновляет этот файл. В архиве 67 ответов MEV Blocker, включая цепочку оракула и фильтры логов. SHA-256 gzip-файла 0291a89c9ac40c1a7d15466d07bc08d960c561f8c8ba4dbabd8847e018e2b01c.
+вторая повторяет чтения и обновляет этот файл. В архиве 71 ответ, включая цепочку оракула, фильтры логов и событие ConfigSet агрегатора Chainlink. SHA-256 gzip-файла 042885882baee8d7af37cb217d5a62d1daa4cd1a721c325ed04f39fc15312e45.
 
 ```sh
 ctest --test-dir build -R Aave.ArchivedPaperOpening --output-on-failure
 python3 -B tests/check_aave_paper_archive.py ./build/defi-risk-engine --capture https://rpc.mevblocker.io
 ```
 
-Для FR-MODE-08/К1 испытание `Aave.ResumesAfterSigkill` прерывает CLI после конца блока 22 470 514, пока источник ожидает следующий блок. Узел затем отдаёт блок 22 470 515. В непрерывном и восстановленном прогонах совпали все 15 событий, начальная позиция, расходы и итоговый отчёт. Отдельно проверяется восстановление внутри блока на фиксированных входах во всех трёх режимах. Ответы для второго блока получены от MEV Blocker. SHA-256 файла [followup-22470515.json.gz](followup-22470515.json.gz) равен `a22204db1e8c974565ba2932c088d4e19e7de91f272328d1acab7d5ddabbaf2a`.
+Для FR-MODE-08/К1 испытание `Aave.ResumesAfterSigkill` прерывает CLI после конца блока 22 470 514, пока источник ожидает следующий блок. Узел затем отдаёт блок 22 470 515. В непрерывном и восстановленном прогонах совпали все 15 событий, начальная позиция, расходы и итоговый отчёт. Отдельно проверяется восстановление внутри блока на фиксированных входах во всех трёх режимах. Ответы для второго блока получены от MEV Blocker. SHA-256 файла [followup-22470515.json.gz](followup-22470515.json.gz) равен `90455cedc96860b196dbfb0617d189f7c0c236f7199cba2ee4afc4fb3275e755`.
 
 ```sh
 ctest --test-dir build -R Aave.ResumesAfterSigkill --output-on-failure
@@ -96,6 +96,12 @@ python3 -B tests/check_aave_resume.py ./build/defi-risk-engine --capture https:/
 ```sh
 ctest --test-dir build -R Aave.ArchivedLiveRecommendation --output-on-failure
 python3 -B tests/check_aave_live_archive.py ./build/defi-risk-engine --capture https://rpc.mevblocker.io
+```
+
+Для FR-EXEC-03/К2 `Aave.DiscountedQuotes` подменяет состояние пула во втором блоке контрольного сценария. Поочерёдно исключаются рынок PT и все четыре площадки sUSDe/USDC. На текущем и предыдущем блоках оракул Aave оценивает PT, sUSDe и USDC. Для каждого обмена тест сверяет выход по пулу и по оракулу на предыдущем каноническом блоке, входной объём и новую сумму после скидки. Дополнительные варианты проверяют повреждённый ответ о наличии пула, несовпадение объёма, данные будущего блока и нулевую скидку.
+
+```sh
+ctest --test-dir build -R Aave.DiscountedQuotes --output-on-failure
 ```
 
 ## Возможность внешнего paper-trading

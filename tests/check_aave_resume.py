@@ -109,8 +109,8 @@ def fixed_recovery(binary, path, mode):
     assert read_log(log) == result and continuous.stdout.splitlines()[-1] == resumed.stdout.splitlines()[-1]
 
 
-def exercise(binary, path, crash, rpc=None):
-    with TwoBlocks(rpc) as node:
+def exercise(binary, path, crash, rpc=None, node_factory=TwoBlocks):
+    with node_factory(rpc) as node:
         cfg = path / "paper.conf"
         log = path / "paper.gz"
         source = path / "paper.gz.source.sqlite"
