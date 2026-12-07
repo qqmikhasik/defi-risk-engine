@@ -156,16 +156,16 @@ def run_cli(binary, config, directory, environment=None):
     assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)
 
 
-def paper_config(dest, node):
+def paper_config(dest, node, options=OPTIONS):
     url = f"http://127.0.0.1:{node.server_address[1]}{ENDPOINT}"
     config = dest / "paper.conf"
-    config.write_text(f"mode=paper-trading\nrpc={url}\njournal=paper.jsonl.gz\n" + OPTIONS, encoding="utf-8")
+    config.write_text(f"mode=paper-trading\nrpc={url}\njournal=paper.jsonl.gz\n" + options, encoding="utf-8")
     return config
 
 
-def replay(binary, dest):
+def replay(binary, dest, options=OPTIONS):
     config = dest / "replay.conf"
-    config.write_text("mode=backtest\njournal=replay.jsonl.gz\n" + OPTIONS, encoding="utf-8")
+    config.write_text("mode=backtest\njournal=replay.jsonl.gz\n" + options, encoding="utf-8")
     run_cli(binary, config, dest)
     return read_journal(dest / "replay.jsonl.gz")
 
@@ -215,6 +215,67 @@ def exercise(binary, root, dest):
     assert any(op["kind"] == "liquidation" for op in decisions[2]["operations"])
     assert paper_events == replay_events
     return paper_header, paper_events
+
+
+class RedemptionNode(FixtureNode):
+    """FR-POS-11/К2. 100 PT дают 80 sUSDe, их продажа даёт 99 USDC."""
+
+    def __init__(self):
+        super().__init__()
+        self.volumes = []
+
+    def reply(self, method, params):
+        if method == "eth_getLogs":
+            return []
+        if method != "eth_call":
+            return super().reply(method, params)
+        number = int(params[1]["blockHash"], 16)
+        payload = params[0]["data"]
+        if payload == SNAPSHOT:
+            return dict(observation(number), oracle_price=str(SCALE), base_price=str(SCALE),
+                        expiry=101*12, redemption_num="4", redemption_den="5",
+                        borrow_rate_wad="0", gas_usdc=str(1_000_000 if number >= 101 else 0),
+                        protocol_fee_usdc="0")
+        leg = next(name for name, selector in QUOTE_SELECTORS.items() if selector == payload[:10])
+        volume = int(payload[10:], 16)
+        self.volumes.append((number, leg, volume))
+        if leg == "redeem_pt":
+            assert number == 101 and volume == 100_000_000
+            return [str(volume * 4 // 5), "-", "0"]
+        if leg == "base_to_usdc" and number == 101:
+            assert volume == 80_000_000
+            return ["99000000", "-", "0"]
+        return [str(volume), "-", "0"]
+
+
+def exercise_redemption(binary, root, dest):
+    dest.mkdir()
+    options = f"market={MARKET}\ncapital=40\ntarget=.6\ndepeg=.1\nrecording=paper.jsonl\n"
+    with RedemptionNode() as node:
+        thread = threading.Thread(target=node.serve_forever)
+        thread.start()
+        try:
+            run_cli(binary, paper_config(dest, node, options), dest, fixture_environment(root, dest))
+        finally:
+            node.shutdown()
+            thread.join()
+        assert not node.errors, node.errors
+        assert [(leg, volume) for number, leg, volume in node.volumes if number == 101] == [
+            ("redeem_pt", 100_000_000), ("base_to_usdc", 80_000_000)]
+    header, *events = read_journal(dest / "paper.jsonl.gz")
+    replay_header, *replayed = replay(binary, dest, options)
+    assert replayed == events and replay_header["initial_position"] == header["initial_position"]
+    first = events[0]
+    assert first["block"]["number"] == 101 and len(first["operations"]) == 1
+    redemption, = first["operations"]
+    assert redemption["kind"] == "redemption" and redemption["order"] is None
+    assert redemption["before"]["collateral_pt"] == "100000000"
+    assert redemption["before"]["debt_usdc"] == "60000000"
+    assert redemption["quote"]["base_amount"] == "80000000"
+    assert redemption["quote"]["usdc_amount"] == "99000000"
+    assert redemption["costs"]["gas_usdc"] == "1000000"
+    assert redemption["costs"]["protocol_fee_usdc"] == "0"
+    assert first["position"]["cash_usdc"] == "38000000" and not first["position"]["open"]
 
 
 def exercise_signal(binary, root, dest, signum, baseline_header, baseline_events):
@@ -274,5 +335,6 @@ if __name__ == "__main__":
         binary, root = (Path(arg).resolve() for arg in sys.argv[1:])
         base = Path(scratch)
         baseline_header, baseline_events = exercise(binary, root, base)
+        exercise_redemption(binary, root, base / "redemption")
         for stop in (signal.SIGINT, signal.SIGTERM):
             exercise_signal(binary, root, base / stop.name, stop, baseline_header, baseline_events)

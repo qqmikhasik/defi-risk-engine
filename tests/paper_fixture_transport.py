@@ -20,6 +20,7 @@ QUOTE_SELECTORS = {
     "base_to_pt": "0xfeed0002",
     "pt_to_base": "0xfeed0003",
     "base_to_usdc": "0xfeed0004",
+    "redeem_pt": "0xfeed0005",
 }
 ENDPOINT = "/synthetic-paper-fixture"
 
