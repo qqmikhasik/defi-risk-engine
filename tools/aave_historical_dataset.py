@@ -8,33 +8,8 @@ from pathlib import Path
 import sqlite3
 import tempfile
 
+from historical_rpc import ArchivedRpc, compact
 from protocol_snapshot import hex_input
-
-
-def compact(value):
-    return json.dumps(value, separators=(",", ":"), sort_keys=True)
-
-
-class ArchivedRpc:
-    """Возвращает только сохранённый ответ на точный запрос. Сетевого транспорта здесь нет."""
-
-    def __init__(self):
-        self.responses = {}
-
-    def extend(self, responses):
-        for key, value in responses.items():
-            if key in self.responses and self.responses[key] != value:
-                raise ValueError(f"Два разных ответа на запрос {key}")
-            self.responses[key] = value
-
-    def read(self, method, params):
-        key = compact([method, params])
-        if key not in self.responses:
-            raise KeyError(f"В фиксированном наборе отсутствует запрос {key}")
-        return self.responses[key]
-
-    def batch(self, requests):
-        return [self.read(method, params) for method, params in requests]
 
 
 def build(destination, pt, first, archives):
@@ -64,7 +39,8 @@ def build(destination, pt, first, archives):
                     db.execute("INSERT INTO aave_blocks VALUES (?,?)", (number, record))
                 if int(rpc.read("eth_chainId", []), 16) != 1:
                     raise ValueError("Нужен архив Ethereum mainnet")
-                meta = dict(chain_id="1", market=pt, version=f"aave-rpc-{first}-v1",
+                meta = dict(schema="2", chain_id="1", market=pt,
+                            version=f"aave-rpc-{first}-{pt}-v2-{digest.hexdigest()}",
                             provenance="fixed_aave_rpc", sha256=digest.hexdigest())
                 db.executemany("INSERT INTO aave_meta VALUES (?,?)", meta.items())
         finally:

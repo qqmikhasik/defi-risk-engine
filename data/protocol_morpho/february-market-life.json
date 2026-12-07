@@ -1,0 +1,196 @@
+{
+  "schema_version": 1,
+  "network": "Ethereum mainnet",
+  "morpho_blue": "0xbbbbbbbbbb9cc5e90e3b3af64bdaf62c37eeffcb",
+  "market_id": "0xd174bb7b8dd6ef16b116753b56679932ee13382b94f81bf66a2b37962cb41f56",
+  "pt": "0xe8483517077afa11a9b07f849cee2552f040d7b2",
+  "pendle_market": "0xed81f8ba2941c3979de2265c295748a6b6956567",
+  "expiry_unix": 1770249600,
+  "first_block": 23871224,
+  "create_market_tx": "0x0a68dc283365e7221f1fd401e86c0b41283b09152300a12753f68e501261b9e4",
+  "last_before_expiry": {
+    "number": 24386914,
+    "hash": "0x400bf3d5b0b39d67c586b159721b9042bbd49349c6c554c5596e8d80e0c1c94b",
+    "timestamp": 1770249599
+  },
+  "first_at_or_after_expiry": {
+    "number": 24386915,
+    "hash": "0xe9f9b253e362634d6b12f81e0c14002ae380eff6c99657e9a376f31ec94aedca",
+    "timestamp": 1770249611
+  },
+  "rpc_endpoints": [
+    "https://mainnet.gateway.tenderly.co",
+    "https://rpc.mevblocker.io"
+  ],
+  "method": {
+    "events": "eth_getLogs(address=morpho_blue,topics=[null,market_id]); partition into inclusive intervals of at most 10000 blocks from first_block to last_before_expiry.number, deduplicate by blockHash/logIndex, order by blockNumber/logIndex.",
+    "events_sha256": "SHA-256 of UTF-8 compact JSON array; for each log retain [blockNumber,blockHash,transactionHash,logIndex,address,topics,data] exactly as returned, integer fields hexadecimal. Tenderly digest of the full history. Independent replication reported in second_rpc_control.",
+    "event_abi": "https://github.com/morpho-org/morpho-blue/blob/main/src/libraries/EventsLib.sol",
+    "liquidity": "Start at zero. Sum supplied USDC, subtract withdrawals and borrowing, group by block. The set has no repay or liquidation event. Accrual changes assets supplied and borrowed by the same interest amount. Confirm peaks with Morpho market(bytes32) (0x5c60e39a) on the canonical block hash, totalSupplyAssets - totalBorrowAssets.",
+    "execution": "Read complete receipt for every Borrow. Check the original Morpho market and the canonical Pendle market Swap topic. Check all event emitters in each receipt. Orders via other venues, off-chain orders and intra-transaction calls without an event are outside this conclusion; absence of a particular flash provider alone is insufficient."
+  },
+  "signatures": {
+    "0x570954540bed6b1304a87dfe815a5eda4a648f7097a16240dcd85c9b5fd42a43": "Borrow",
+    "0x9d9bd501d0657d7dfe415f779a620a62b78bc508ddc0891fbbd8b7ac0f8fce87": "AccrueInterest",
+    "0xa3b9472a1399e17e123f3c2e6586c23e504184d504de59cdaa2b375e880c6184": "SupplyCollateral",
+    "0xa56fc0ad5702ec05ce63666221f796fb62437c32db1aa1aa075fc6484cf58fbf": "Withdraw",
+    "0xac4b2400f169220b0c0afdde7a0b32e775ba727ea1cb30b35f935cdaab8683ac": "CreateMarket",
+    "0xedf8870433c83823eb071d3df1caa8d008f12f6440918c20d75a3602cda30fe0": "Supply"
+  },
+  "counts": {
+    "CreateMarket": 1,
+    "AccrueInterest": 423,
+    "Supply": 216,
+    "SupplyCollateral": 3,
+    "Borrow": 3,
+    "Withdraw": 214
+  },
+  "second_rpc_control": {
+    "matches": true,
+    "events": 860,
+    "sha256": "8f2b3b7ab47412c851f3f5d30b6c549ec83e5934aae823b7949ab602bf17a65d"
+  },
+  "event_count": 860,
+  "normalized_event_sha256": "8f2b3b7ab47412c851f3f5d30b6c549ec83e5934aae823b7949ab602bf17a65d",
+  "maximum_end_block_free_usdc_raw": 5367207,
+  "first_block_at_maximum": 24125323,
+  "first_later_block_changing_maximum": 24125621,
+  "checked_end_block_states": [
+    {
+      "block": 24125323,
+      "hash": "0x9ef0b3650a36b603ee8ea45ddf7afb96c22e7f9441900a8d3f493b172e8c4b10",
+      "total_supply_usdc_raw": 6371609,
+      "total_borrow_usdc_raw": 1004402,
+      "free_usdc_raw": 5367207
+    },
+    {
+      "block": 24288825,
+      "hash": "0x47158757a66e5de2b04d7d0e4078626af6db51a71ba02064f7e4cb776699a730",
+      "total_supply_usdc_raw": 12084664,
+      "total_borrow_usdc_raw": 9009696,
+      "free_usdc_raw": 3074968
+    },
+    {
+      "block": 24347084,
+      "hash": "0x0df2f46cf99346667238e540eff28d6fd3a7c5c1fbc8900d85bd5093c3624e2c",
+      "total_supply_usdc_raw": 11706978,
+      "total_borrow_usdc_raw": 9018364,
+      "free_usdc_raw": 2688614
+    },
+    {
+      "block": 24125621,
+      "hash": "0x313be5e2958352c707de581bc98bab388f40b5173ef339234392969297a28ed7",
+      "total_supply_usdc_raw": 3672909,
+      "total_borrow_usdc_raw": 1004403,
+      "free_usdc_raw": 2668506
+    },
+    {
+      "block": 24200000,
+      "hash": "0x2c3d224d18f16ded622cb7ccaa929552c2a05f570ef0c1df8c92f19095ee7534",
+      "total_supply_usdc_raw": 1198903,
+      "total_borrow_usdc_raw": 1005730,
+      "free_usdc_raw": 193173
+    }
+  ],
+  "borrow_receipts": [
+    {
+      "block": 23871633,
+      "block_hash": "0x55d29542bdbc1ac6c39a52369def5233033b2724a04ad7833636e0cf751a9cf4",
+      "transaction": "0xf6a41d7b2c77744e41862315d7899241f5f8e4736946b2ce869f4ba89b39d570",
+      "explorer": "https://etherscan.io/tx/0xf6a41d7b2c77744e41862315d7899241f5f8e4736946b2ce869f4ba89b39d570",
+      "borrow_usdc_raw": 890000,
+      "gas_used": 180704,
+      "effective_gas_price_wei": 112354620,
+      "transaction_fee_wei": 20302929252480,
+      "pendle_market_swap": 0,
+      "same_market_supply_collateral": false,
+      "observed_morpho_events": [
+        {
+          "signature": "0x9d9bd501d0657d7dfe415f779a620a62b78bc508ddc0891fbbd8b7ac0f8fce87",
+          "market": "0xd174bb7b8dd6ef16b116753b56679932ee13382b94f81bf66a2b37962cb41f56",
+          "log_index": 193
+        },
+        {
+          "signature": "0x570954540bed6b1304a87dfe815a5eda4a648f7097a16240dcd85c9b5fd42a43",
+          "market": "0xd174bb7b8dd6ef16b116753b56679932ee13382b94f81bf66a2b37962cb41f56",
+          "log_index": 194
+        }
+      ]
+    },
+    {
+      "block": 24117406,
+      "block_hash": "0x132d9e8d48c92aaf5de8cdba54d6a65fbb651c483ab584e83d50cbda40107ea1",
+      "transaction": "0xbdd52241d510b005e7ebafe3f8177cfb0058bdcb39fed74d1624e850af7ee7a6",
+      "explorer": "https://etherscan.io/tx/0xbdd52241d510b005e7ebafe3f8177cfb0058bdcb39fed74d1624e850af7ee7a6",
+      "borrow_usdc_raw": 111000,
+      "gas_used": 315591,
+      "effective_gas_price_wei": 2088595342,
+      "transaction_fee_wei": 659141892577122,
+      "pendle_market_swap": 0,
+      "same_market_supply_collateral": true,
+      "observed_morpho_events": [
+        {
+          "signature": "0xa3b9472a1399e17e123f3c2e6586c23e504184d504de59cdaa2b375e880c6184",
+          "market": "0xd174bb7b8dd6ef16b116753b56679932ee13382b94f81bf66a2b37962cb41f56",
+          "log_index": 21
+        },
+        {
+          "signature": "0x9d9bd501d0657d7dfe415f779a620a62b78bc508ddc0891fbbd8b7ac0f8fce87",
+          "market": "0xd174bb7b8dd6ef16b116753b56679932ee13382b94f81bf66a2b37962cb41f56",
+          "log_index": 24
+        },
+        {
+          "signature": "0x570954540bed6b1304a87dfe815a5eda4a648f7097a16240dcd85c9b5fd42a43",
+          "market": "0xd174bb7b8dd6ef16b116753b56679932ee13382b94f81bf66a2b37962cb41f56",
+          "log_index": 25
+        }
+      ]
+    },
+    {
+      "block": 24268438,
+      "block_hash": "0x00f99ff6160979f5fef253b886bccea6832cbcac3b69492424cb79267d8e7689",
+      "transaction": "0x99d1827c1cca26d51409181a1505a0525b1898b080640c2b14bac5daf2b0b16b",
+      "explorer": "https://etherscan.io/tx/0x99d1827c1cca26d51409181a1505a0525b1898b080640c2b14bac5daf2b0b16b",
+      "borrow_usdc_raw": 8000000,
+      "gas_used": 740862,
+      "effective_gas_price_wei": 2143529269,
+      "transaction_fee_wei": 1588059381289878,
+      "pendle_market_swap": 0,
+      "same_market_supply_collateral": true,
+      "observed_morpho_events": [
+        {
+          "signature": "0xa3b9472a1399e17e123f3c2e6586c23e504184d504de59cdaa2b375e880c6184",
+          "market": "0xd174bb7b8dd6ef16b116753b56679932ee13382b94f81bf66a2b37962cb41f56",
+          "log_index": 1115
+        },
+        {
+          "signature": "0x9d9bd501d0657d7dfe415f779a620a62b78bc508ddc0891fbbd8b7ac0f8fce87",
+          "market": "0xeb17955ea422baeddbfb0b8d8c9086c5be7a9cfdefb292119a102e981a30062e",
+          "log_index": 1118
+        },
+        {
+          "signature": "0xa56fc0ad5702ec05ce63666221f796fb62437c32db1aa1aa075fc6484cf58fbf",
+          "market": "0xeb17955ea422baeddbfb0b8d8c9086c5be7a9cfdefb292119a102e981a30062e",
+          "log_index": 1120
+        },
+        {
+          "signature": "0x9d9bd501d0657d7dfe415f779a620a62b78bc508ddc0891fbbd8b7ac0f8fce87",
+          "market": "0xd174bb7b8dd6ef16b116753b56679932ee13382b94f81bf66a2b37962cb41f56",
+          "log_index": 1124
+        },
+        {
+          "signature": "0xedf8870433c83823eb071d3df1caa8d008f12f6440918c20d75a3602cda30fe0",
+          "market": "0xd174bb7b8dd6ef16b116753b56679932ee13382b94f81bf66a2b37962cb41f56",
+          "log_index": 1125
+        },
+        {
+          "signature": "0x570954540bed6b1304a87dfe815a5eda4a648f7097a16240dcd85c9b5fd42a43",
+          "market": "0xd174bb7b8dd6ef16b116753b56679932ee13382b94f81bf66a2b37962cb41f56",
+          "log_index": 1129
+        }
+      ]
+    }
+  ],
+  "pendle_swap_topic": "0x829000a5bc6a12d46e30cdcecd7c56b1efd88f6d7d059da6734a04f3764557c4",
+  "conclusion": "None of the three pre-maturity Borrow receipts contains a Swap from this Pendle market. Their gas is a measurement of those transactions and cannot be used as observed gas for the required atomic opening with a swap."
+}

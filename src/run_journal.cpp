@@ -363,9 +363,17 @@ std::string encode_header(const RunSettings& settings, const JournalContext& con
         header.add("available_borrow_usdc", amount(*context.initial_morpho_liquidity));
     }
     if (context.morpho_opening_gas_sample) {
-        header.add("opening_gas_basis", json_string("Модельная оценка: 990824 gas из открытия "
-                   "PT-sUSDe-31JUL2025, блок 22516665, tx "
-                   "0x2c8dacd99129738f820f25fc41fcc5ca20cc5b927d73e1798723bbad6c5fe097"));
+        header.add("opening_gas_basis", json_string("Бюджет газа взят из квитанции открытия "
+                   "PT-sUSDe-31JUL2025 (990824 gas, блок 22516665, tx "
+                   "0x2c8dacd99129738f820f25fc41fcc5ca20cc5b927d73e1798723bbad6c5fe097). "
+                   "На этом блоке используется цена газа сделки, на остальных блоках "
+                   "верхняя медиана цен газа исполненных транзакций. Стоимость переводится в USDC "
+                   "по курсам Chainlink ETH/USD и USDC/USD того же блока с округлением вверх "
+                   "до минимальной единицы USDC."));
+        header.add("rebalance_cost_basis", json_string("Прогноз K_reb для нижней границы LTV "
+                   "равен стоимости этого бюджета газа на блоке решения. При удержании позиции "
+                   "расходы не списываются. Комиссии и проскальзывание виртуального обмена "
+                   "определяются по котировкам на объём операции и входят в сумму обмена."));
     }
     header.add("token_amounts", "\"minimal_units\"");
     return std::move(header).finish();

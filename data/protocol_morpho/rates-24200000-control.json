@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "network": "Ethereum mainnet",
+  "pendle_market": "0xed81f8ba2941c3979de2265c295748a6b6956567",
+  "source_file": "rates-24200000.json.gz",
+  "source_sha256": "3d25665fc04a4a03dcdf59dd49b9f468daebe6758803f81f5f23df3dc134714a",
+  "independent_archive_rpc": "https://rpc.mevblocker.io",
+  "event_query": {
+    "address": "0xed81f8ba2941c3979de2265c295748a6b6956567",
+    "from": 24099679,
+    "to": 24200002,
+    "inclusive_windows_blocks": 7000,
+    "topics_queried_separately": [
+      "0x5c0e21d57bb4cf91d8fe238d6f92e2685a695371b19209afcce6217b478f83e1",
+      "0x829000a5bc6a12d46e30cdcecd7c56b1efd88f6d7d059da6734a04f3764557c4"
+    ]
+  },
+  "comparison": "All six stored fields matched for every log after ordered SQL-independent sorting by integer blockNumber and logIndex. Each swap was paired to its preceding UpdateImpliedRate in the same transaction and block. Independent anchor readState addressed the canonical block hash.",
+  "normalized_rows_sha256": "3b49b6bc6b8d55b61dab2326aac84f06233dbbae53ef019a3706a199a88a03ec",
+  "pairs_sha256": "ebff47cc6604f0e1aeaa71df2951c6869c9f03da516fd42e36b85e0f0e0ccb85",
+  "total": 926,
+  "updates": 511,
+  "swaps": 415,
+  "updates_without_paired_swap": 96,
+  "archive_anchor": {
+    "number": 24099678,
+    "hash": "0xd42da048193d9efab9fcd21d1c942550ac6cdad5f23ddb15fc0e05abdc554d32",
+    "timestamp": 1766786747,
+    "utc": "2025-12-26T22:05:47+00:00"
+  },
+  "anchor_next": {
+    "number": 24099679,
+    "hash": "0x964bf3e90e3cb7cb52c037d898ad3a648e234626cebabc88cdb20de3ca7adda9",
+    "timestamp": 1766786759,
+    "utc": "2025-12-26T22:05:59+00:00"
+  },
+  "anchor_last_ln_implied_rate_wad": 50319461717763967,
+  "model_window_seconds": 1209600,
+  "first_trade": {
+    "block": 24100659,
+    "block_hash": "0x2d476c1475e5eb7313d3451b35ea4d4d83e8dbee934a9dd9abd05d6ace8df54d",
+    "swap_log_index": 31,
+    "update_log_index": 27,
+    "tx": "0x0497fcc065d89b989befa2e5002ccea594c78162f0f9c22a25d75b33a7373e58",
+    "unix": 1766798603,
+    "rate_wad": 50401359239929596
+  },
+  "last_trade": {
+    "block": 24199690,
+    "block_hash": "0xa2eeb3497a970b6393ae054a7f877bedc1aa5a1819065fbd12156814219eb628",
+    "swap_log_index": 19,
+    "update_log_index": 18,
+    "tx": "0x670606cf5963856d61abf82aec0fae755b97d60a4e23ea1aaf735c9729cf3b46",
+    "unix": 1767992615,
+    "rate_wad": 52815477478971116
+  },
+  "scenario_blocks": [
+    {
+      "number": 24200000,
+      "hash": "0x2c3d224d18f16ded622cb7ccaa929552c2a05f570ef0c1df8c92f19095ee7534",
+      "timestamp": 1767996347,
+      "utc": "2026-01-09T22:05:47+00:00"
+    },
+    {
+      "number": 24200001,
+      "hash": "0xb99a0706be419aed5cffdb51a0e769f1d0c45f8d5caac8de50d30fb69fdfdbe5",
+      "timestamp": 1767996359,
+      "utc": "2026-01-09T22:05:59+00:00"
+    },
+    {
+      "number": 24200002,
+      "hash": "0xb6b0a6651154556c1576df4e266b35fb8ee540d3fcb2ca952ac4331623ec24a4",
+      "timestamp": 1767996371,
+      "utc": "2026-01-09T22:06:11+00:00"
+    }
+  ],
+  "swap_count_through_first_scenario_block": 415,
+  "scope": "This checks completeness against the independent RPC for the two specified signatures at this one Pendle market and the selected interval. It does not assert completeness of unrelated sources or forecasting performance."
+}

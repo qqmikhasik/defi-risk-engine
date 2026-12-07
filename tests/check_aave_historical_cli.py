@@ -7,20 +7,22 @@ import subprocess
 import sys
 import tempfile
 
-from check_aave_paper_archive import DATA, HEIGHT, PT, independent
+from check_aave_paper_archive import DATA, HEIGHT, PT, ROOT, independent
 from check_aave_resume import FOLLOWUP
+from check_aave_february import FIRST as FEB_HEIGHT, PT as FEB_PT, verify as verify_february
 from aave_historical_dataset import build
+from historical_rpc import ArchivedRpc
 from check_report import calculate_report, parse_journal, verify
 
 
-def check(binary):
+def check(binary, height, pt, archives, expected_sha):
     with tempfile.TemporaryDirectory() as temp:
         work = Path(temp)
-        dataset = work / "july.sqlite"
-        digest = build(dataset, PT, HEIGHT, [DATA, FOLLOWUP])
-        assert digest == "16aa5cbc2c99b84b46450b4079d35eebb939c8332908e27bfec2fb44f3636556"
+        dataset = work / "market.sqlite"
+        digest = build(dataset, pt, height, archives)
+        assert digest == expected_sha
         config = work / "backtest.conf"
-        config.write_text(f"mode=backtest\nmarket=aave-v3:{PT}\ndataset=july.sqlite\n"
+        config.write_text(f"mode=backtest\nmarket=aave-v3:{pt}\ndataset=market.sqlite\n"
                           "capital=1000\ntarget=0.6\njournal=history.gz\n", encoding="utf-8")
         command = [binary, "--config", config]
         previous = None
@@ -32,9 +34,16 @@ def check(binary):
             assert header["settings"]["mode"] == "backtest" and header["provenance"] == "fixed_aave_rpc"
             assert header["dataset_sha256"] == digest
             blocks = [row for row in events if row["kind"] == "end_block"]
-            assert [row["block"]["number"] for row in blocks] == [HEIGHT, HEIGHT+1]
+            assert [row["block"]["number"] for row in blocks] == [height, height+1]
+            assert events[0] == blocks[0] and len(events) == (3 if height == HEIGHT else 4)
             assert all(row["decision"] and row["position"]["open"] for row in blocks)
-            independent(json.loads(gzip.decompress(DATA.read_bytes())), header)
+            if height == HEIGHT:
+                independent(json.loads(gzip.decompress(DATA.read_bytes())), header)
+            else:
+                rpc = ArchivedRpc()
+                for archive in archives:
+                    rpc.extend(json.loads(gzip.decompress(archive.read_bytes())))
+                verify_february(rpc, [header, *events], expected_mode="backtest")
             verify(calculate_report(header, events), report)
             current = (gzip.decompress((work / "history.gz").read_bytes()), report)
             if previous is not None:
@@ -43,10 +52,13 @@ def check(binary):
         print(json.dumps(dict(digest=digest, blocks=len(blocks), events=len(events),
                               opening=header["opening_costs"], report=report)))
         with sqlite3.connect(dataset) as db:
-            db.execute("UPDATE aave_blocks SET snapshot=snapshot || ' ' WHERE number=?", (HEIGHT+1,))
+            db.execute("UPDATE aave_blocks SET snapshot=snapshot || ' ' WHERE number=?", (height+1,))
         invalid = subprocess.run(command, cwd=work, capture_output=True, text=True, timeout=30)
         assert invalid.returncode != 0 and digest in invalid.stderr, invalid.stderr
 
 
 if __name__ == "__main__":
-    check(Path(sys.argv[1]).resolve())
+    binary = Path(sys.argv[1]).resolve()
+    check(binary, HEIGHT, PT, [DATA, FOLLOWUP], "16aa5cbc2c99b84b46450b4079d35eebb939c8332908e27bfec2fb44f3636556")
+    february = [ROOT / f"data/protocol_aave/historical-{height}.json.gz" for height in (FEB_HEIGHT, FEB_HEIGHT+1)]
+    check(binary, FEB_HEIGHT, FEB_PT, february, "6115056864a685d538ffa48708d75f383818f1bb29083c8ff9f012c3961d1a05")

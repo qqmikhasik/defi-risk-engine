@@ -459,11 +459,29 @@ def main():
             archive = provenance == "fixed_aave_rpc"
             if archive and (args.mode != "backtest" or ordered):
                 raise ValueError("Архив RPC Aave требует упорядоченных блоков в режиме backtest")
+            if archive:
+                first, = db.execute("SELECT min(number) FROM aave_blocks").fetchone()
+                schema = meta.get("schema", "1")
+                if schema == "1":
+                    expected_version = f"aave-rpc-{first}-v1"
+                    # Июльский v1 выходил с одним и с двумя блоками под общим номером.
+                    if first == 22_470_514 and (pt != "0x3b3fb9c57858ef816833dc91565efcd85d96f634" or
+                            digest.hexdigest() not in (
+                                "af7af43864c7f10ac5e901c68e0df9918c734efe2c4b6ca12ea4b26312801d32",
+                                "16aa5cbc2c99b84b46450b4079d35eebb939c8332908e27bfec2fb44f3636556")):
+                        raise ValueError("Содержимое не соответствует архиву Aave версии "
+                                         f"{expected_version}. Соберите новую версию из исходных архивов")
+                elif schema == "2":
+                    expected_version = f"aave-rpc-{first}-{pt}-v2-{digest.hexdigest()}"
+                else:
+                    raise ValueError(f"Неизвестная схема архива Aave {schema}")
+                if meta["version"] != expected_version:
+                    raise ValueError(f"Набор Aave требует версию {expected_version}")
             if not archive and provenance not in ("synthetic_aave", "fixed_aave_snapshot"):
                 raise ValueError("неизвестное происхождение данных Aave")
             print("META", meta["version"], meta["sha256"], provenance, sep="\t", flush=True)
             if archive:
-                from aave_historical_dataset import ArchivedRpc
+                from historical_rpc import ArchivedRpc
                 from aave_paper import quote_requests
                 rpc = ArchivedRpc()
                 previous = None

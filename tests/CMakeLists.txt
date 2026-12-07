@@ -48,6 +48,10 @@ add_test(NAME Morpho.ArchivedOjoSwapQuotes COMMAND ${Python3_EXECUTABLE} -B
     ${CMAKE_CURRENT_SOURCE_DIR}/check_ojo_route.py)
 add_test(NAME Aave.ArchivedPaperOpening COMMAND ${Python3_EXECUTABLE} -B
     ${CMAKE_CURRENT_SOURCE_DIR}/check_aave_paper_archive.py $<TARGET_FILE:defi-risk-engine>)
+add_test(NAME Dataset.HistoricalContentVersions COMMAND ${Python3_EXECUTABLE} -B
+    ${CMAKE_CURRENT_SOURCE_DIR}/check_historical_versions.py $<TARGET_FILE:defi-risk-engine>)
+add_test(NAME Morpho.HistoricalBacktest COMMAND ${Python3_EXECUTABLE} -B
+    ${CMAKE_CURRENT_SOURCE_DIR}/check_morpho_historical_cli.py $<TARGET_FILE:defi-risk-engine>)
 add_test(NAME Aave.HistoricalBacktest COMMAND ${Python3_EXECUTABLE} -B
     ${CMAKE_CURRENT_SOURCE_DIR}/check_aave_historical_cli.py $<TARGET_FILE:defi-risk-engine>)
 add_test(NAME Aave.FebruaryPaperOpening COMMAND ${Python3_EXECUTABLE} -B

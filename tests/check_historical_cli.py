@@ -64,7 +64,9 @@ def check(binary, root):
                 assert all(int(amount) >= 0 for amount in basis["estimated_costs"].values())
             elif row["reason"]:
                 assert row["risk_basis"]["limits"]
-        assert header["network"] == "ethereum" and header["dataset_version"] == "historical-morpho-v1"
+        manifest = dict(line.split("=", 1) for line in (dest / "historical-morpho-v1.manifest").read_text().splitlines())
+        assert header["network"] == "ethereum" and header["dataset_version"] == manifest["version"]
+        assert header["dataset_sha256"] == manifest["sha256"]
         assert header["settings"]["twap_horizon_seconds"] == 10800
         assert header["settings"]["twap_paths"] == 200000 and header["settings"]["twap_seed"] == 0
         assert header["settings"]["calibration_days"] == 14
