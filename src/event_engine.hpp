@@ -226,7 +226,9 @@ struct DecisionBasis {
     BlockRef block;                       ///< Достоверный источник оценки.
     std::optional<std::uint64_t> log_index; ///< Индекс, если решение принято на логе.
     Action action;                        ///< Действие, для которого оценены расходы.
-    double ltv, lower, upper;             ///< LTV и границы коридора.
+    double ltv;                           ///< LTV позиции на момент решения.
+    double lower;                         ///< Нижняя граница LTV для увеличения долга.
+    double upper;                         ///< Верхняя граница LTV для сокращения долга.
     std::optional<double> probability;    ///< Вероятность, если применима модель.
     Costs costs;                          ///< Расходы выбранного действия на этом блоке.
 

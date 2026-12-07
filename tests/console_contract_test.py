@@ -87,6 +87,7 @@ def threshold_rows(binary, folder):
                 actual=[int(t) for t in re.findall(r"^\[(\d+)\] Состояние на блоке",out.stdout,re.M)]
                 expected=[1000,1060,1599,2200] if interval else [1000,1600,2200]
                 assert actual==expected,(mode,interval,actual)
+                assert not re.search(r"^Aave HF_wad=", out.stdout, re.M), (mode,interval)
             outcomes[mode]=head
     return outcomes
 

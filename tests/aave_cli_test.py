@@ -148,6 +148,10 @@ def verify_virtual(binary, folder):
                 assert abs(events[2]["observed_risk"]["health_factor"] - float(Fraction(5170*9,4600*10)))<1e-12
             else:
                 assert len(events)==2 and not op["after"]["open"] and events[-1]["decision"] is None
+                assert events[-1]["position"] == op["after"] and int(op["after"]["debt_usdc"]) == 0
+                risk = events[-1]["observed_risk"]
+                assert risk["ltv"] == 0 and risk["health_factor"] == "+inf", risk
+                assert "debt_base=0 LTV=0" in events[-1]["reason"]
 
     def expired(row, i):
         stable(row,i)
