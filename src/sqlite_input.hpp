@@ -13,7 +13,7 @@ using DbRow = std::vector<std::optional<std::string>>;
 /// Проверяет SHA-256 именно того образа, который передаётся SQLite.
 class Dataset {
 public:
-    explicit Dataset(const std::filesystem::path& manifest);
+    explicit Dataset(const std::filesystem::path& manifest, const std::filesystem::path& output = {});
     ~Dataset();
     Dataset(const Dataset&) = delete;
     Dataset& operator=(const Dataset&) = delete;

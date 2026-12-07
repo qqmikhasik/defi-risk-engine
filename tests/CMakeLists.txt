@@ -19,6 +19,14 @@ include(GoogleTest)
 gtest_discover_tests(morpho_position_test)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_test(NAME Backtest.VirtualLiquidation COMMAND ${Python3_EXECUTABLE} -B
+    ${CMAKE_CURRENT_SOURCE_DIR}/check_history_liquidation.py $<TARGET_FILE:defi-risk-engine>)
+add_test(NAME Backtest.HistoricalMorphoCommandLine COMMAND ${Python3_EXECUTABLE} -B
+    ${CMAKE_CURRENT_SOURCE_DIR}/check_historical_cli.py $<TARGET_FILE:defi-risk-engine> ${PROJECT_SOURCE_DIR})
+add_test(NAME ProtocolMorpho.TwapFromPublishedSwaps COMMAND ${Python3_EXECUTABLE} -B
+    ${CMAKE_CURRENT_SOURCE_DIR}/protocol_replay_rates.py
+    ${PROJECT_SOURCE_DIR}/bench/risk_model_pt_susde_31jul2025.csv
+    ${PROJECT_SOURCE_DIR}/data/protocol_morpho/oracle-v1.jsonl)
 add_test(NAME Aave.Source COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/aave_source_test.py)
 add_test(NAME Aave.CommandLine COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/aave_cli_test.py $<TARGET_FILE:defi-risk-engine>)
 add_test(NAME Network.CommandLineReplay COMMAND ${Python3_EXECUTABLE} -B

@@ -25,12 +25,13 @@ unsigned char* SHA256(const unsigned char*, std::size_t, unsigned char*);
 }
 
 namespace defi_risk {
-Dataset::Dataset(const std::filesystem::path& manifest) {
+Dataset::Dataset(const std::filesystem::path& manifest, const std::filesystem::path& output) {
     const auto fields = read_fields(manifest);
     for (auto key : {"file","schema","version","sha256"})
         if (!fields.contains(key)) throw std::invalid_argument(std::string("Манифест: отсутствует ") + key);
     if (fields.at("schema") != "1") throw std::invalid_argument("Неизвестная схема набора");
     const auto path = manifest.parent_path() / fields.at("file");
+    require_distinct_paths(path, output);
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in || in.tellg() <= 0) throw std::invalid_argument("Набор пуст или недоступен: " + path.string());
     image_.resize(static_cast<std::size_t>(in.tellg()));

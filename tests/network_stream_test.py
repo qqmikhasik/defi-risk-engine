@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from market_stream import BlockStream, Recorder, Replay, UPDATE_IMPLIED_RATE, wire_event
@@ -77,6 +78,26 @@ def log(block, index, address=PENDLE):
 
 
 class MarketStreamTest(unittest.TestCase):
+    def test_redemption_reads_header_and_quote_at_one_hash(self):
+        from market_stream import ReadOnlyRpc
+        from protocol_quotes import quote_leg, MARKET as archive_market
+        from protocol_snapshot import Rpc
+        block = header(100, 0, 0)
+
+        def respond(method, params):
+            if method == "eth_getBlockByHash":
+                self.assertEqual(params, [block["hash"], False])
+                return block
+            self.assertEqual(method, "eth_call")
+            self.assertEqual(params[1], {"blockHash": block["hash"], "requireCanonical": True})
+            value = 100 if params[0]["data"][:10] == "0xe184c9be" else 877
+            return f"0x{value:064x}"
+
+        with patch.object(Rpc, "read", side_effect=respond):
+            rpc = ReadOnlyRpc("https://example.invalid")
+            amount = quote_leg(rpc, block["hash"], archive_market, "redeem_pt", 900)
+            self.assertEqual(amount["amount_out"], "877")
+
     def test_preserves_order_of_rpc_logs_and_ignores_duplicate_and_unrelated_morpho(self):
         first, second = header(100, 0, 0), header(101, 0, 0)
         node = FakeNode([first])

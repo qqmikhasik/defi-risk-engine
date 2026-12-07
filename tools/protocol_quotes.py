@@ -65,6 +65,8 @@ def quote_leg(rpc, block_hash, pendle_market, direction, raw_amount):
             output = call_at(rpc, block_hash, ROUTER, "26e44ccf", [int(MARKET, 16), int(SUSDE, 16), amount], 5)[0]
         else:
             header = rpc.read("eth_getBlockByHash", [block_hash, False])
+            if not header or hex_input(header["hash"], 32) != block_hash:
+                raise ValueError("RPC вернул другой блок для погашения PT")
             expiry, = call_at(rpc, block_hash, MARKET, "e184c9be", [], 1)
             if int(header["timestamp"], 16) < expiry:
                 raise ValueError("для отдельного погашения PT срок ещё не наступил")

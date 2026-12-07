@@ -16,7 +16,7 @@ from protocol_snapshot import MORPHO, Rpc, ZERO, hex_input, snapshot
 
 
 READ_METHODS = {
-    "eth_chainId", "eth_getBlockByNumber", "eth_getLogs", "eth_call", "eth_getCode",
+    "eth_chainId", "eth_getBlockByNumber", "eth_getBlockByHash", "eth_getLogs", "eth_call", "eth_getCode",
 }
 RPC_ERRORS = (OSError, TimeoutError, urllib.error.URLError, ValueError, TypeError, KeyError)
 MISSING = "-"

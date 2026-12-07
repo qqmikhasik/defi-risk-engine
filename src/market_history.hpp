@@ -1,5 +1,5 @@
 /// @file
-/// @brief FR-DATA-03/06, FR-EXEC-03. Офлайн-источник одного рынка.
+/// @brief FR-DATA-03/06, FR-POS-01, FR-EXEC-03. Офлайн-источник одного рынка.
 #pragma once
 #include "event_engine.hpp"
 #include "sqlite_input.hpp"
@@ -40,6 +40,8 @@ public:
     bool uses_twap() const;
     /// Сделки принятой ветви до блока включительно и известное значение на старте окна.
     std::vector<RateTrade> rates_at(const BlockRef&, std::int64_t since) const;
+    /// Индекс Morpho после начисления процентов на наблюдавшемся блоке.
+    std::optional<MorphoBorrowIndex> borrow_index(const BlockRef&) const;
     /// Рыночный прогноз для текущего LTV по истории, доступной к этому блоку.
     std::optional<MarketForecast> forecast(const Position&, const Event&, const MarketObservation&);
     /// Время погашения выбранного рынка.
@@ -49,7 +51,7 @@ private:
     std::vector<DbRow> records_;
     std::size_t cursor_{};
     std::int64_t maturity_{};
-    bool synthetic_{}, twap_{}, delivery_order_{};
+    bool simulated_quotes_{}, twap_{}, delivery_order_{}, indexed_morpho_{};
     double epsilon_{};
     std::int64_t window_seconds_{};
     std::optional<TwapRiskResult> last_forecast_;

@@ -406,5 +406,85 @@ TEST(EventEngine, PurchaseUsesPtOutputAndUsdcInputInJournalRecord) {
     EXPECT_EQ(operation.after.collateral,90);
 }
 
+TEST(EventEngine, LiquidatesAfterMarkingMorphoSharesAndCancelsPendingOrder) {
+    TestSource source;
+    SimulatedExecution execution;
+    Position initial{500, 400, 0, true};
+    initial.borrow_shares = UInt256{400'000'000};
+    EventEngine engine(source, execution, reduce, initial);
+
+    auto healthy = end_block(1, 100, "100");
+    healthy.observed_oracle_price = UInt256{"1000000000000000000000000000000000000"};
+    healthy.morpho_lltv_wad = UInt256{"800000000000000000"};
+    healthy.morpho_borrow_index = MorphoBorrowIndex{999, 999'000'000};
+    const auto ready = engine.process(healthy);
+    ASSERT_TRUE(ready.created_order);
+    EXPECT_EQ(ready.position, initial);
+    EXPECT_TRUE(ready.operations.empty());
+
+    auto insolvent = healthy;
+    insolvent.sequence = 2;
+    insolvent.block = {101, "101", "100", 112};
+    insolvent.morpho_borrow_index = MorphoBorrowIndex{1000, 999'000'000};
+    insolvent.costs = {3, 2, 1};
+    const auto result = engine.process(insolvent);
+
+    ASSERT_EQ(result.operations.size(), 2);
+    const auto& liquidation = result.operations[0];
+    EXPECT_EQ(liquidation.kind, OperationKind::liquidation);
+    EXPECT_EQ(liquidation.before.debt, 401);
+    // Долг округляется вверх, а вознаграждение ликвидатора считается от 400 USDC.
+    EXPECT_EQ(liquidation.before.collateral - liquidation.after.collateral, 425);
+    const auto& cancellation = result.operations[1];
+    EXPECT_EQ(cancellation.kind, OperationKind::cancelled);
+    ASSERT_TRUE(cancellation.order);
+    EXPECT_EQ(cancellation.order->origin_sequence, 1);
+    EXPECT_EQ(cancellation.costs, Costs{});
+    EXPECT_EQ(result.position.collateral, 75);
+    EXPECT_EQ(result.position.debt, 0);
+    ASSERT_TRUE(result.position.borrow_shares);
+    EXPECT_EQ(*result.position.borrow_shares, 0);
+    EXPECT_FALSE(result.position.open);
+    EXPECT_FALSE(result.pending_order);
+    EXPECT_FALSE(result.decision);
+    EXPECT_EQ(result.cumulative_costs, Costs{});
+}
+
+TEST(EventEngine, PausesUnsupportedVolumesInSimulationAndRecommendations) {
+    TestSource source;
+    SimulatedExecution simulated;
+    RecommendationExecution recommendations("Morpho");
+    for (Execution* execution : {static_cast<Execution*>(&simulated),
+                                 static_cast<Execution*>(&recommendations)}) {
+        for (bool protective : {false, true}) {
+            SCOPED_TRACE(testing::Message() << "simulate=" << (execution == &simulated)
+                                          << ", protective=" << protective);
+            const RiskEvaluator no_executable_amount = [protective](const Position&, const Event&,
+                                                                    const auto&) {
+                auto risk = RiskAssessment{protective ? 0.8 : 0.2, 0.3, 0.7, 0.65, 0.02,
+                                           10'000, std::nullopt, std::nullopt, UInt256{0}};
+                risk.health_factor = 1.25;
+                return risk;
+            };
+            EventEngine engine(source, *execution, no_executable_amount, {500, 200, 0, true});
+            const auto result = engine.process(end_block(1, 100, "100"));
+
+            EXPECT_EQ(result.status, EventStatus::paused);
+            EXPECT_FALSE(result.decision);
+            EXPECT_FALSE(result.created_order);
+            EXPECT_FALSE(result.pending_order);
+            EXPECT_TRUE(result.recommendation.empty());
+            EXPECT_TRUE(result.operations.empty());
+            EXPECT_EQ(result.position, (Position{500, 200, 0, true}));
+            EXPECT_NE(result.reason.find("объём"), std::string::npos);
+            ASSERT_TRUE(result.observed_risk);
+            EXPECT_DOUBLE_EQ(result.observed_risk->ltv, protective ? 0.8 : 0.2);
+            EXPECT_DOUBLE_EQ(result.observed_risk->health_factor, 1.25);
+            ASSERT_TRUE(result.observed_risk->upper_ltv);
+            EXPECT_DOUBLE_EQ(*result.observed_risk->upper_ltv, 0.7);
+        }
+    }
+}
+
 }  // namespace
 }  // namespace defi_risk

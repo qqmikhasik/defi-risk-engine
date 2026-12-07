@@ -10,6 +10,9 @@ namespace defi_risk {
 /// Пары имя=значение из одного файла; неизвестные и повторные поля проверяет вызывающий код.
 std::map<std::string, std::string> read_fields(const std::filesystem::path& path);
 
+/// Отклоняет совпадающие пути входных и выходных файлов, включая жёсткие ссылки.
+void require_distinct_paths(const std::filesystem::path& input, const std::filesystem::path& output);
+
 /// Настройки после проверки обязательных полей и диапазонов.
 struct RunSettings {
     std::string mode, market, account, rpc;

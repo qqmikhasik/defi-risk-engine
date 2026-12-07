@@ -52,6 +52,14 @@ std::map<std::string, std::string> read_fields(const std::filesystem::path& path
     if (file.bad()) throw std::runtime_error("Сбой чтения " + path.string());
     return result;
 }
+void require_distinct_paths(const std::filesystem::path& input, const std::filesystem::path& output) {
+    if (input.empty() || output.empty()) return;
+    if (std::filesystem::weakly_canonical(input) == std::filesystem::weakly_canonical(output) ||
+        (std::filesystem::exists(input) && std::filesystem::exists(output) &&
+         std::filesystem::equivalent(input, output)))
+        throw std::invalid_argument("Входной и выходной файлы должны различаться: " + input.string());
+}
+
 RunSettings read_settings(const std::filesystem::path& path) {
     const auto fields = read_fields(path);
     const std::set<std::string> names{"mode","market","account","rpc","capital","target","depeg",
@@ -96,6 +104,10 @@ RunSettings read_settings(const std::filesystem::path& path) {
             throw std::invalid_argument("interval_minutes: целое в диапазоне [1,4294967295]");
         s.interval_minutes = static_cast<unsigned>(v);
     }
+    require_distinct_paths(path, s.journal);
+    require_distinct_paths(s.dataset, s.journal);
+    require_distinct_paths(s.recording, s.journal);
+    require_distinct_paths(path, s.recording);
     return s;
 }
 }

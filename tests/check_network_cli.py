@@ -77,12 +77,52 @@ def record_scenario(path):
                     ("pt_to_base", "base_to_usdc", "base_to_usdc"))
 
 
-def replay(binary, directory, index):
+def record_pending_at_eof(path):
+    first, last = header(100), header(101)
+    final_observation = observation(last)
+    final_observation.update(oracle_price=str(2 * int(PRICE)), base_price=str(2 * int(PRICE)),
+                             log_implied_rate_wad="100000000000000000")
+
+    with Recorder(path) as recording:
+        recording.stage(["INIT"], wire_event(Delivery("start", first, observation=observation(first))))
+        for leg in ("usdc_to_base", "base_to_pt"):
+            recording.stage(["QUOTE", first.hash, leg, "2000"], ["QUOTE", "2000", "-", "0"])
+        recording.accept()
+        recording.stage(["NEXT"], wire_event(Delivery(
+            "end_block", last, observation=final_observation, parent_timestamp=first.timestamp)))
+        for leg in ("pt_to_base", "base_to_usdc", "base_to_usdc"):
+            recording.stage(["QUOTE", last.hash, leg, "2000"], ["QUOTE", "2000", "-", "0"])
+        recording.accept()
+
+
+def verify_pending_at_eof(binary, directory):
+    filename = "pending-delivery.jsonl"
+    record_pending_at_eof(directory / filename)
+    _, decision_event, terminal = [json.loads(line) for line in
+                                   replay(binary, directory, "pending", filename).splitlines()]
+    order = decision_event["created_order"]
+    assert decision_event["decision"]["action"] == "increase_leverage"
+    assert order["debt_amount_usdc"] == "2000"
+    assert order["decision_block"]["number"] == 101
+    assert decision_event["operations"] == []
+    assert terminal["status"] == "stream_ended"
+    assert terminal["block"] == decision_event["block"]
+    assert terminal["position"] == decision_event["position"]
+    assert terminal["position"]["debt_usdc"] == "1000"
+    assert terminal["cumulative_costs"] == decision_event["cumulative_costs"]
+    operation, = terminal["operations"]
+    assert operation["kind"] == "unfilled"
+    assert operation["order"] == order
+    assert operation["before"] == operation["after"] == terminal["position"]
+    assert all(amount == "0" for amount in operation["costs"].values())
+
+
+def replay(binary, directory, index, recording="delivery.jsonl"):
     config = directory / f"run-{index}.conf"
     output = directory / f"decisions-{index}.jsonl.gz"
     config.write_text(
         f"mode=backtest\nmarket={MARKET}\ncapital=0.001\ntarget=0.5\n"
-        f"depeg=0.1\nrecording=delivery.jsonl\njournal={output}\n",
+        f"depeg=0.1\nrecording={recording}\njournal={output}\n",
         encoding="utf-8",
     )
     result = subprocess.run([binary, "--config", str(config)], cwd=directory,
@@ -185,6 +225,7 @@ def main():
         assert [event["decision"]["action"] if event["decision"] else None for event in events] == [
             None, None, "hold", None, None, "hold"]
         assert all(event["position"]["debt_usdc"] == "1000" for event in events)
+        verify_pending_at_eof(binary, directory)
         rejects_unknown_live_oracle(binary, directory)
 
 

@@ -1,5 +1,5 @@
 /// @file
-/// @brief FR-DATA-03/06, FR-POS-05, FR-RISK-08/11/15. Привязка наблюдений к ветви.
+/// @brief FR-DATA-03/06, FR-POS-01/05, FR-RISK-08/11/15. Привязка наблюдений к ветви.
 #include "market_history.hpp"
 #include "risk_corridor.hpp"
 #include "protocol_oracle.hpp"
@@ -59,12 +59,19 @@ UInt256 collateral_value(UInt256 collateral, UInt256 oracle) { return collateral
 MarketHistory::MarketHistory(const Dataset& data, const RunSettings& settings) : data_(data) {
     if (data.meta("market") != settings.market)
         throw std::invalid_argument("Рынок " + settings.market + " не найден на блоке " + data.meta("start_block"));
-    synthetic_ = data.meta("provenance") == "synthetic";
+    const auto provenance = data.meta("provenance");
+    const bool synthetic = provenance == "synthetic";
+    const bool historical_overlay = provenance == "historical_simulated_execution";
+    simulated_quotes_ = synthetic || historical_overlay;
     const auto oracle_kind = data.meta("oracle_kind");
     twap_ = oracle_kind == "pendle_pt_to_asset_twap";
-    if (!(synthetic_ && oracle_kind == "synthetic-linear") && !twap_)
+    if (!(synthetic && oracle_kind == "synthetic-linear") && !twap_)
         throw std::invalid_argument("Неподдерживаемый компонент оракула " + data.meta("oracle_address"));
     if (!twap_ && !settings.has_depeg) throw std::invalid_argument("depeg: обязателен для линейного Morpho");
+    indexed_morpho_ = !data.query(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name='morpho_borrow_state'").empty();
+    if (historical_overlay && !indexed_morpho_)
+        throw std::invalid_argument("Исторический сценарий требует рыночные индексы Morpho");
     maturity_ = std::stoll(data.meta("maturity"));
     epsilon_ = settings.epsilon;
     if (twap_) {
@@ -122,6 +129,20 @@ std::optional<MarketObservation> MarketHistory::observation(const BlockRef& ref)
     return o;
 }
 bool MarketHistory::uses_twap() const { return twap_; }
+
+std::optional<MorphoBorrowIndex> MarketHistory::borrow_index(const BlockRef& ref) const {
+    if (!indexed_morpho_) return {};
+    const auto rows = data_.query(
+        "SELECT m.total_borrow_assets,m.total_borrow_shares,m.borrow_rate_wad,m.last_update "
+        "FROM morpho_borrow_state m JOIN blocks b ON b.hash=m.hash "
+        "WHERE b.hash=? AND b.number=CAST(? AS INTEGER) AND b.timestamp=CAST(? AS INTEGER)",
+        {ref.hash, std::to_string(ref.number), std::to_string(ref.timestamp)});
+    if (rows.size() != 1 || ref.timestamp < 0)
+        throw std::invalid_argument("Нет состояния индекса Morpho на блоке " + std::to_string(ref.number));
+    const auto& row = rows.front();
+    return morpho_borrow_index({UInt256(field(row,0)), UInt256(field(row,1)), UInt256(field(row,2)),
+                                std::stoull(field(row,3)), static_cast<std::uint64_t>(ref.timestamp)});
+}
 
 std::vector<RateTrade> MarketHistory::rates_at(const BlockRef& ref,std::int64_t since) const {
     // Фиксированная история имеет одну каноническую ветвь. При повторе потока
@@ -186,6 +207,7 @@ std::optional<Event> MarketHistory::next() {
             e.costs = o->costs;
             e.observed_oracle_price = o->oracle;
             e.morpho_lltv_wad = o->lltv_wad;
+            e.morpho_borrow_index = borrow_index(e.block);
         }
         else if (e.issue == DataIssue::none) e.issue = DataIssue::missing_data;
     }
@@ -204,7 +226,7 @@ QuoteResponse MarketHistory::quote(const QuoteRequest& req) {
         q.pool_missing = field(r,2) == "1";
         return q;
     }
-    if (synthetic_) {
+    if (simulated_quotes_) {
         auto r = data_.query("SELECT num,den FROM synthetic_quotes WHERE hash=? AND leg=?", {req.block.hash,leg});
         if (!r.empty()) return {req.amount_in * UInt256(field(r[0],0)) / UInt256(field(r[0],1)),{},false};
     }

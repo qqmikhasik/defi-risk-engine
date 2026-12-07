@@ -1,5 +1,5 @@
 /// @file
-/// @brief FR-MODE-01, 05, 06, FR-RISK-15, FR-OUT-02…04. Общий запуск backtest.
+/// @brief FR-MODE-01/05/06, FR-POS-01, FR-RISK-15, FR-OUT-02…04. Общий запуск backtest.
 #include "run_backtest.hpp"
 #include "market_history.hpp"
 #include "risk_corridor.hpp"
@@ -36,13 +36,17 @@ void install_stop_signals() {
 bool stop_requested() { return stopping != 0; }
 
 int run_backtest(const RunSettings& settings, bool step) {
-    Dataset data(settings.dataset);
+    Dataset data(settings.dataset, settings.journal);
     MarketHistory source(data,settings);
     const auto start=source.start();
     auto observation=source.observation(start);
     if (!observation) throw std::invalid_argument("Неполные данные или расхождение цены оракула на стартовом блоке "
                                                   + std::to_string(start.number));
     auto p=open_position(source,start,*observation,settings);
+    if (const auto index = source.borrow_index(start)) {
+        p.borrow_shares = morpho_borrow_shares_up(p.debt, index->total_assets, index->total_shares);
+        p.debt = morpho_debt_assets(*index, *p.borrow_shares);
+    }
     JournalContext context;
     context.network=data.meta("network"); context.dataset_version=data.version;
     context.dataset_sha256=data.digest; context.start_block=start;
@@ -51,6 +55,8 @@ int run_backtest(const RunSettings& settings, bool step) {
     RunJournal journal(settings,context);
     ConsoleOutput console(std::cout,settings);
     console.legend();
+    if (data.meta("provenance") == "historical_simulated_execution")
+        std::cout << "Блоки Ethereum. Открытие, расходы и недостающие котировки синтетические.\n";
     if (source.uses_twap()) std::cout << "Фактор риска: implied rate Pendle.\n";
     else std::cout << "Фактор риска: рост долга и depeg. Верхняя граница LTV по сценарию:\n";
     if (!source.uses_twap()) for (double x : {.01,.02,.05,.10})
