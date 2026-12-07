@@ -36,6 +36,8 @@ add_test(NAME Network.ArchivePublicAccount COMMAND ${Python3_EXECUTABLE} -B
     ${CMAKE_CURRENT_SOURCE_DIR}/check_archive_account_cli.py $<TARGET_FILE:defi-risk-engine>)
 add_test(NAME Network.ArchiveOjoPTFeed COMMAND ${Python3_EXECUTABLE} -B
     ${CMAKE_CURRENT_SOURCE_DIR}/check_hybrid_cli.py $<TARGET_FILE:defi-risk-engine>)
+add_test(NAME Network.DiscountedReport COMMAND ${Python3_EXECUTABLE} -B
+    ${CMAKE_CURRENT_SOURCE_DIR}/check_network_discount.py $<TARGET_FILE:defi-risk-engine>)
 add_test(NAME Backtest.DiscountedReport COMMAND ${Python3_EXECUTABLE} -B
     ${CMAKE_CURRENT_SOURCE_DIR}/check_discount_report_cli.py $<TARGET_FILE:defi-risk-engine>)
 add_test(NAME Network.PaperRecordingRoundTrip COMMAND ${Python3_EXECUTABLE} -B
