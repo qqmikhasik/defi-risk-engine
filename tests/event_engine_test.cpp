@@ -58,6 +58,27 @@ std::optional<RiskAssessment> hold(const Position&, const Event&,
                           std::nullopt, std::nullopt, std::nullopt};
 }
 
+TEST(EventEngine, FinalizedHistoryKeepsTipAndProducesIdenticalPositions) {
+    TestSource source;
+    SimulatedExecution execution;
+    EventEngine mutable_chain(source, execution, reduce, {500, 200, 0, true});
+    EventEngine finalized(source, execution, reduce, {500, 200, 0, true}, std::nullopt, true);
+    for (std::uint64_t height = 100; height != 300; ++height) {
+        const auto event = end_block(height, height, std::to_string(height), std::to_string(height - 1));
+        const auto original = mutable_chain.process(event);
+        const auto result = finalized.process(event);
+        EXPECT_EQ(original.position, result.position);
+        EXPECT_EQ(original.status, result.status);
+        EXPECT_EQ(original.cumulative_costs, result.cumulative_costs);
+        EXPECT_EQ(original.operations.size(), result.operations.size());
+        EXPECT_EQ(finalized.process(event).status, EventStatus::duplicate);
+    }
+    auto reorg = end_block(300, 299, "orphan", "298");
+    reorg.kind = EventKind::reorg;
+    reorg.common_ancestor = "298";
+    EXPECT_THROW(finalized.process(reorg), std::invalid_argument);
+}
+
 TEST(EventEngine, ExecutesOriginalVolumeOnceOnNextBlock) {
     TestSource source;
     SimulatedExecution execution;

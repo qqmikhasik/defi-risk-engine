@@ -25,3 +25,8 @@ foreach(program risk_model_acceptance risk_model_history risk_model_full_bench)
     target_link_libraries(${program} PRIVATE defi_risk_core)
     target_compile_options(${program} PRIVATE ${DRE_WARNINGS})
 endforeach()
+
+# Состав пакетов проверяется на реальном архиве, который передаётся при запуске.
+add_executable(aave_history_transport EXCLUDE_FROM_ALL aave_history_transport.cpp)
+target_link_libraries(aave_history_transport PRIVATE defi_risk_core)
+target_compile_options(aave_history_transport PRIVATE ${DRE_WARNINGS})

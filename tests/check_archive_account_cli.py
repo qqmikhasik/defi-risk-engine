@@ -8,7 +8,7 @@ import json
 import math
 import os
 from pathlib import Path
-import shlex
+from morpho_fixture import environment as fixture_env, fixture_binary
 import subprocess
 import sys
 import tempfile
@@ -119,19 +119,8 @@ def serve_archive():
             reply_to_stdout(replies[key])
 
 
-def fixture_environment(directory, fixture_file=__file__):
-    lift = directory / "bin"
-    lift.mkdir()
-    shim = lift / "python3"
-    production = shlex.quote(str(ROOT / "tools/market_stream.py"))
-    test_file = shlex.quote(str(Path(fixture_file).resolve()))
-    python = shlex.quote(sys.executable)
-    shim.write_text("#!/bin/sh\n"
-                    f'if [ "$#" -eq 6 ] && [ "$1" = "-B" ] && [ "$2" = {production} ]; then\n'
-                    f'    exec {python} -B {test_file} --fixture\n'
-                    "fi\nexit 124\n", encoding="utf-8")
-    shim.chmod(0o700)
-    return {**os.environ, "PATH": str(lift) + os.pathsep + os.environ.get("PATH", "")}
+def fixture_environment(fixture_file=__file__):
+    return fixture_env(fixture_file, "--fixture")
 
 
 def verify(binary, directory):
@@ -140,8 +129,8 @@ def verify(binary, directory):
     config = directory / "archive-live.conf"
     config.write_text(f"mode=live\nmarket={first['market_id']}\naccount={first['account']}\n"
                       f"rpc={ARCHIVE_RPC}\n", encoding="utf-8")
-    result = subprocess.run([str(binary), "--config", str(config)], cwd=directory,
-                            env=fixture_environment(directory), capture_output=True,
+    result = subprocess.run([fixture_binary(binary), "--config", str(config)], cwd=directory,
+                            env=fixture_environment(), capture_output=True,
                             encoding="utf-8", timeout=30, check=False)
     assert result.returncode == 0, (result.stdout, result.stderr)
     assert "Фактор риска: implied rate Pendle." in result.stdout.splitlines()

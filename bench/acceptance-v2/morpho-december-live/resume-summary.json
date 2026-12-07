@@ -1,0 +1,29 @@
+{
+  "elapsed": 3603.5316264700004,
+  "wall_with_gap": 3672.3350541662285,
+  "first": 36.11706312499973,
+  "rc": 0,
+  "events": 342,
+  "decisions": 293,
+  "segments": [
+    {
+      "elapsed": 3162.3575825630005,
+      "first": 36.11706312499973,
+      "rc": 1,
+      "events": 287,
+      "decisions": 260
+    },
+    {
+      "started": "2026-12-07T23:32:50.382167+00:00",
+      "ended": "2026-12-07T23:40:11.556180+00:00",
+      "elapsed": 441.17404390699994,
+      "rc": 0,
+      "sent_sigint": true,
+      "source_prefix_equal": true
+    }
+  ],
+  "continuous_process": false,
+  "interruption_seconds": 68.80342769622803,
+  "source_prefix_sha256": "8277daeb39cb7440a9ceee45358cad831fffbaa8f356098d24ec4c377430cd0c",
+  "canonical_seconds": 3660
+}

@@ -10,6 +10,7 @@ import sys
 import tempfile
 
 from check_archive_account_cli import archive_header, fixture_environment
+from morpho_fixture import fixture_binary
 from market_stream import Delivery, records_from_stdin, reply_to_stdout, wire_event
 
 DATA = Path(__file__).resolve().parents[1] / "data/protocol_morpho/hybrid-v2.jsonl"
@@ -89,7 +90,7 @@ def verify(binary):
     assert [r["block_number"] for r in rows] == [*blocks, 26_500_000]
     with tempfile.TemporaryDirectory() as scratch:
         directory = Path(scratch)
-        environment = fixture_environment(directory, __file__)
+        environment = fixture_environment(__file__)
         cases = [(i, "archive") for i in range(len(rows))]
         cases.extend((0, mode) for mode in ("forecast", "linear", "mismatch", "wrong_active",
                                                 "short_horizon", "long_horizon"))
@@ -104,7 +105,7 @@ def verify(binary):
                 horizon = 60 if mode == "short_horizon" else 10800
                 with config.open("a", encoding="utf-8") as settings:
                     settings.write(f"twap_horizon_seconds={horizon}\ntwap_paths=127\ntwap_seed=5\n")
-            result = subprocess.run([binary, "--config", str(config)], cwd=directory,
+            result = subprocess.run([fixture_binary(binary), "--config", str(config)], cwd=directory,
                                     env={**environment, "DRE_HYBRID_INDEX": str(i), "DRE_HYBRID_CASE": mode},
                                     encoding="utf-8", capture_output=True, timeout=20)
             assert result.returncode == 0, (result.stdout, result.stderr)

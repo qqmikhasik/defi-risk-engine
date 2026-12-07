@@ -1,6 +1,7 @@
 /// @file
 /// @brief FR-DATA-03/06, FR-POS-01/05, FR-RISK-08/11/15. Привязка наблюдений к ветви.
 #include "market_history.hpp"
+#include "minimum_sale.hpp"
 #include "risk_corridor.hpp"
 #include "protocol_oracle.hpp"
 #include <algorithm>
@@ -386,42 +387,61 @@ std::optional<RiskAssessment> market_risk(EventSource& market,const MarketObserv
         auto repay_needed = [&](UInt256 sold) {
             auto value_after = collateral_value(p.collateral-sold,constraint_price);
             auto limit = value_after * target_wad / kWad;
-            return limit < p.debt ? p.debt-limit : UInt256{};
+            return limit < p.debt ? p.debt - limit : UInt256{};
         };
-        auto proceeds_for = [&](UInt256 sold)->std::optional<UInt256> {
-            if (sold==0) return UInt256{};
-            auto base=market.quote({e.block,ExchangeLeg::pt_to_base,sold}).amount_out;
-            if (!base) return {};
-            return market.quote({e.block,ExchangeLeg::base_to_usdc,*base}).amount_out;
-        };
-        // Оба обмена монотонны по входу. Продажа всего залога может быть убыточна,
-        // даже когда меньшая продажа достигает цели. Выручку и остаток долга
-        // сравниваем отдельно: избыток выручки над долгом сам по себе немонотонен.
-        UInt256 sold{};
-        auto proceeds=proceeds_for(sold);
-        while (proceeds) {
-            const auto repay=repay_needed(sold);
-            if (*proceeds+p.cash >= repay+fixed) {
-                r.reduce_collateral=sold;
-                r.reduce_debt=repay;
-                break;
+        if (market.supports_sale_batch()) {
+            const auto sold = minimum_sale(market, e.block, p.collateral, p.cash, fixed, repay_needed,
+                                           &r.reduction_infeasible);
+            if (sold) {
+                r.reduce_collateral = *sold;
+                r.reduce_debt = repay_needed(*sold);
             }
-            const auto need=repay+fixed-p.cash;
-            auto maximum=proceeds_for(p.collateral);
-            if (!maximum || *maximum<need) break;
-            UInt256 low=sold+1, high=p.collateral;
-            bool missing=false;
-            while (low<high) {
-                auto mid=low+(high-low)/2;
-                auto out=proceeds_for(mid);
-                if (!out) { missing=true; break; }
-                if (*out>=need) high=mid; else low=mid+1;
+        } else {
+            auto proceeds_for = [&](UInt256 sold) -> std::optional<UInt256> {
+                if (sold == 0)
+                    return UInt256{};
+                auto base = market.quote({e.block, ExchangeLeg::pt_to_base, sold}).amount_out;
+                if (!base)
+                    return {};
+                return market.quote({e.block, ExchangeLeg::base_to_usdc, *base}).amount_out;
+            };
+            // Оба обмена монотонны по входу. Продажа всего залога может быть убыточна,
+            // даже когда меньшая продажа достигает цели. Выручку и остаток долга
+            // сравниваем отдельно: избыток выручки над долгом сам по себе немонотонен.
+            UInt256 sold{};
+            auto proceeds = proceeds_for(sold);
+            while (proceeds) {
+                const auto repay = repay_needed(sold);
+                if (*proceeds + p.cash >= repay + fixed) {
+                    r.reduce_collateral = sold;
+                    r.reduce_debt = repay;
+                    break;
+                }
+                const auto need = repay + fixed - p.cash;
+                auto maximum = proceeds_for(p.collateral);
+                if (!maximum || *maximum < need)
+                    break;
+                UInt256 low = sold + 1, high = p.collateral;
+                bool missing = false;
+                while (low < high) {
+                    auto mid = low + (high - low) / 2;
+                    auto out = proceeds_for(mid);
+                    if (!out) {
+                        missing = true;
+                        break;
+                    }
+                    if (*out >= need)
+                        high = mid;
+                    else
+                        low = mid + 1;
+                }
+                if (missing)
+                    break;
+                // Для меньшего объёма выручки недостаточно даже для прежней суммы
+                // погашения, а требуемое погашение с продажей залога только растёт.
+                sold = low;
+                proceeds = proceeds_for(sold);
             }
-            if (missing) break;
-            // Для меньшего объёма выручки недостаточно даже для прежней суммы
-            // погашения, а требуемое погашение с продажей залога только растёт.
-            sold=low;
-            proceeds=proceeds_for(sold);
         }
     } else if (r.ltv < r.lower && target > r.ltv)
         r.increase_debt = quantize((target*v-debt)/(1-target));

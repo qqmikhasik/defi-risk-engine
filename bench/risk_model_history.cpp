@@ -3,6 +3,7 @@
 
 #include "risk_model.hpp"
 
+#include <algorithm>
 #include <array>
 #include <charconv>
 #include <chrono>
@@ -134,10 +135,44 @@ bool run_history(const char* path, bool show_forecasts) {
     return result.passed();
 }
 
+// Окно 14 суток выбрано на июльском PT. На новом рынке его фиксируем до расчёта прогнозов.
+void february_holdout(const char* path) {
+    const auto trades = read_trades(path);
+    const auto start = utc_day(2026, 1, 10);
+    const auto stop = utc_day(2026, 2, 5);
+    constexpr std::int64_t horizon = 3 * kHourSeconds;
+    constexpr std::int64_t calibration = 14 * kDaySeconds;
+    constexpr std::int64_t maturity = 1770249600;
+    const TwapRiskConfig config{.seed = 0x6bd1abfe89c55021ULL};
+    if (trades.front().timestamp > start - calibration) {
+        throw std::invalid_argument("Начальная история февраля короче выбранного окна");
+    }
+    std::cout << "origin_utc,q99,q999\n" << std::setprecision(std::numeric_limits<double>::max_digits10);
+    for (auto origin = start; origin + horizon <= stop; origin += horizon) {
+        const auto end = std::upper_bound(trades.begin(), trades.end(), origin,
+            [](auto time, const RateTrade& row) { return time < row.timestamp; });
+        const std::span<const RateTrade> prefix(trades.begin(), end);
+        auto model = calibrate_twap_jumps(prefix, origin - calibration, origin);
+        // Порог LLTV используется только для распределения LTV; оба квантили зависят
+        // от пути ставки. Берём контрактное значение февральского рынка из архива.
+        const TwapRiskInput input{prefix, origin, maturity, kTwapSeconds, 0.915};
+        const auto result = estimate_twap_risk(input, model, config, static_cast<std::uint64_t>(origin));
+        std::cout << origin << ',' << result.max_twap_q99 << ',' << result.max_twap_q999 << '\n';
+    }
+}
 }  // namespace
 }  // namespace defi_risk
 
 int main(int argc, char** argv) {
+    if (argc == 3 && std::string_view(argv[2]) == "--february-holdout") {
+        try {
+            defi_risk::february_holdout(argv[1]);
+            return 0;
+        } catch (const std::exception& error) {
+            std::cerr << error.what() << '\n';
+            return 2;
+        }
+    }
     const bool show_forecasts = argc == 3 && std::string_view(argv[2]) == "--forecasts";
     if (argc != 2 && !show_forecasts) {
         std::cerr << "Укажите CSV с событиями PT-sUSDe для проверки FR-RISK-07/К3 и при необходимости --forecasts\n";

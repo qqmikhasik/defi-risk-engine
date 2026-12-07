@@ -3,7 +3,7 @@ import gzip
 import json
 import os
 from pathlib import Path
-import shlex
+from morpho_fixture import environment as fixture_env, fixture_binary
 import subprocess
 import sys
 import tempfile
@@ -71,17 +71,14 @@ def serve():
 def check(binary):
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
-        wrapper = directory / "python3"
-        wrapper.write_text("#!/bin/sh\nexec " + shlex.quote(sys.executable) + " -B " +
-                           shlex.quote(str(Path(__file__).resolve())) + " --fixture\n")
-        wrapper.chmod(0o755)
+        env = fixture_env(__file__, "--fixture")
         for issue in ("stale_data", "lagging_node", "node_disagreement", "reorganization"):
             journal = directory / f"{issue}.jsonl.gz"
             config = directory / f"{issue}.conf"
             config.write_text(f"mode=paper-trading\nmarket={MARKET}\ncapital=0.001\ntarget=.5\n"
                               f"depeg=.1\nrpc=http://fixture.invalid\njournal={journal}\n")
-            result = subprocess.run([binary, "--config", str(config)], cwd=directory, timeout=20,
-                                    env={**os.environ, "PATH": str(directory)+os.pathsep+os.environ["PATH"],
+            result = subprocess.run([fixture_binary(binary), "--config", str(config)], cwd=directory, timeout=20,
+                                    env={**env,
                                          "DRE_DATA_ISSUE": issue}, capture_output=True, text=True)
             assert result.returncode == 0, (issue, result.stderr)
             with gzip.open(journal, "rt", encoding="utf-8") as source:

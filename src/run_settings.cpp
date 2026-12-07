@@ -70,7 +70,7 @@ void require_distinct_paths(const std::filesystem::path& input, const std::files
 RunSettings read_settings(const std::filesystem::path& path) {
     const auto fields = read_fields(path);
     const std::set<std::string> names{"mode","market","account","rpc","capital","target","depeg",
-        "epsilon","dataset","journal","recording","interval_minutes","twap_horizon_seconds","twap_paths","twap_seed"};
+        "epsilon","dataset","journal","recording","start_date","end_date","history_bulk","interval_minutes","twap_horizon_seconds","twap_paths","twap_seed"};
     for (const auto& [k,v] : fields)
         if (!names.contains(k)) throw std::invalid_argument(k + ": неизвестный параметр");
     auto get = [&](const std::string& key) -> std::string {
@@ -108,11 +108,22 @@ RunSettings read_settings(const std::filesystem::path& path) {
             s.account.find_first_not_of("0123456789abcdefABCDEF",2) != std::string::npos)
             throw std::invalid_argument("account: ожидается адрес Ethereum");
     }
+    if (fields.contains("start_date") || fields.contains("end_date")) {
+        if (s.mode != "backtest" || fields.contains("recording"))
+            throw std::invalid_argument("start_date и end_date доступны для исторического backtest с dataset");
+        s.period = HistoryPeriod::from_dates(get("start_date"),get("end_date"));
+    }
     if (s.mode == "backtest") {
+        if (fields.contains("rpc")) s.rpc = get("rpc");
         if (fields.contains("dataset") && fields.contains("recording"))
             throw std::invalid_argument("dataset, recording: выберите один источник backtest");
         if (!fields.contains("recording")) s.dataset = path.parent_path() / get("dataset");
     } else s.rpc = get("rpc");
+    if (fields.contains("history_bulk")) {
+        if (!s.period || get("history_bulk") != "sqd")
+            throw std::invalid_argument("history_bulk=sqd применяется при сборе заданного периода backtest");
+        s.bulk_history = true;
+    }
     if (fields.contains("recording")) s.recording = path.parent_path() / get("recording");
     s.journal = fields.contains("journal") ? std::filesystem::path(get("journal")) : "decisions.jsonl.gz";
     s.target = fraction("target", .8); s.epsilon = fraction("epsilon", s.epsilon);

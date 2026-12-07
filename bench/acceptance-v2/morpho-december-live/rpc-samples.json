@@ -1,0 +1,26 @@
+{
+  "chain_checks": [
+    {
+      "number": 26581388,
+      "hash": "0x20ac0cf7c471d6c0c9c7aa2ca4c8a305e5262981ba34e8206ebaa7efa3eda073",
+      "debt_usdc": "14172659579",
+      "oracle_price": "987004472983257230000000",
+      "gas_usdc": "455375",
+      "upper_ltv": 0.8566409768162694,
+      "early_exit_usdc": "-4271277464",
+      "collateral_pt": "16056044436634082488693",
+      "quote_pairs": 25
+    },
+    {
+      "number": 26581548,
+      "hash": "0x650726f5eb4f6e877da811b4ab980f432da29fc9d628267f765856f6f56f5e2a",
+      "debt_usdc": "14172689030",
+      "oracle_price": "987008125951293760000000",
+      "gas_usdc": "343185",
+      "upper_ltv": 0.8566409768162694,
+      "early_exit_usdc": "-4271197370",
+      "collateral_pt": "16056044436634082488693",
+      "quote_pairs": 25
+    }
+  ]
+}

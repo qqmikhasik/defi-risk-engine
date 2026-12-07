@@ -7,7 +7,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
-import shlex
+from morpho_fixture import environment as fixture_env, fixture_binary
 import signal
 import subprocess
 import sys
@@ -129,22 +129,8 @@ class FixtureHandler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
 
-def fixture_environment(root, dest):
-    shim_dir = dest / "bin"
-    shim_dir.mkdir()
-    shim = shim_dir / "python3"
-    python = shlex.quote(sys.executable)
-    real_script = shlex.quote(str(root / "tools/market_stream.py"))
-    fixture = shlex.quote(str(root / "tests/paper_fixture_transport.py"))
-    shim.write_text(
-        f'#!/bin/sh\n'
-        f'if [ "$1" = "-B" ] && [ "$2" = {real_script} ] && [ "$3" != "--replay" ]; then\n'
-        f'    shift 2\n'
-        f'    exec {python} -B {fixture} "$@"\n'
-        f'fi\n'
-        f'exec {python} "$@"\n', encoding="utf-8")
-    shim.chmod(0o700)
-    return dict(os.environ, PATH=str(shim_dir) + os.pathsep + os.environ.get("PATH", ""))
+def fixture_environment(root):
+    return fixture_env(root / "tests/paper_fixture_transport.py", recording=True)
 
 
 def read_journal(path):
@@ -152,7 +138,8 @@ def read_journal(path):
 
 
 def run_cli(binary, config, directory, environment=None):
-    result = subprocess.run([str(binary), "--config", str(config)], cwd=directory,
+    engine = fixture_binary(binary) if environment and "DRE_FIXTURE_SOURCE" in environment else binary
+    result = subprocess.run([str(engine), "--config", str(config)], cwd=directory,
                             capture_output=True, text=True, encoding="utf-8", timeout=30,
                             env=environment, check=False)
     assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)
@@ -190,7 +177,7 @@ def exercise(binary, root, dest):
         thread = threading.Thread(target=node.serve_forever)
         thread.start()
         try:
-            run_cli(binary, paper_config(dest, node), dest, fixture_environment(root, dest))
+            run_cli(binary, paper_config(dest, node), dest, fixture_environment(root))
         finally:
             node.shutdown()
             thread.join()
@@ -294,7 +281,7 @@ def exercise_redemption(binary, root, dest):
         thread = threading.Thread(target=node.serve_forever)
         thread.start()
         try:
-            paper_run = run_cli(binary, paper_config(dest, node, options), dest, fixture_environment(root, dest))
+            paper_run = run_cli(binary, paper_config(dest, node, options), dest, fixture_environment(root))
         finally:
             node.shutdown()
             thread.join()
@@ -330,7 +317,7 @@ def exercise_reduction(binary, root, dest):
         thread = threading.Thread(target=node.serve_forever)
         thread.start()
         try:
-            run_cli(binary, paper_config(dest, node, options), dest, fixture_environment(root, dest))
+            run_cli(binary, paper_config(dest, node, options), dest, fixture_environment(root))
         finally:
             node.shutdown()
             thread.join()
@@ -410,9 +397,9 @@ def exercise_interruption(binary, root, dest, mode):
             config = dest / "run.conf"
             endpoint = f"http://127.0.0.1:{node.server_address[1]}{ENDPOINT}"
             config.write_text(f"mode={mode}\nrpc={endpoint}\njournal=decisions.jsonl.gz\n" + options)
-            with subprocess.Popen([binary, "--config", config], cwd=dest, stdout=subprocess.PIPE,
+            with subprocess.Popen([fixture_binary(binary), "--config", config], cwd=dest, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, encoding="utf-8",
-                                  env=fixture_environment(root, dest), start_new_session=True) as proc:
+                                  env=fixture_environment(root), start_new_session=True) as proc:
                 try:
                     assert node.waiting_for_next.wait(15), (mode, proc.poll(), node.errors)
                     proc.send_signal(signal.SIGTERM)
@@ -461,9 +448,9 @@ def exercise_signal(binary, root, dest, signum, baseline_header, baseline_events
         thread.start()
         try:
             config = paper_config(dest, node)
-            with subprocess.Popen([str(binary), "--config", str(config)], cwd=dest,
+            with subprocess.Popen([fixture_binary(binary), "--config", str(config)], cwd=dest,
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8",
-                                  env=fixture_environment(root, dest), start_new_session=True) as proc:
+                                  env=fixture_environment(root), start_new_session=True) as proc:
                 completed = False
                 try:
                     assert node.waiting_for_next.wait(10), (signum, proc.poll(), node.errors)

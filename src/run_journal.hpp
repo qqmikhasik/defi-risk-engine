@@ -40,10 +40,15 @@ struct ReportFallback {
 struct RunReport {
     std::optional<double> annual_return;  ///< Доходность за 365 суток, доля.
     std::optional<double> max_drawdown;   ///< Максимальная просадка от предыдущего пика, доля.
+    std::uint64_t infeasible_reductions{};   ///< События принятой ветви с доказанной недостижимостью целевого LTV.
     std::uint64_t rebalances{};           ///< Число исполненных изменений плеча.
     std::uint64_t liquidations{};         ///< Число ликвидаций за прогон.
     Costs costs;                          ///< Расходы по каждой статье в минимальных единицах USDC.
     std::optional<std::string> final_equity;  ///< Последняя оценка капитала в минимальных единицах USDC.
+    std::optional<std::string> starting_equity;  ///< Вложенный капитал архивного прогона до открытия, микро-USDC.
+    std::optional<double> period_return;  ///< Изменение стоимости позиции за весь интервал, доля.
+    std::uint64_t covered_blocks{};  ///< Последовательные end_block архивного прогона.
+    std::uint64_t decisions{};  ///< Сколько фактически принято решений, включая hold.
     std::vector<ReportFallback> fallbacks;   ///< Допущения о скидке в состоявшихся сделках.
 };
 
@@ -93,6 +98,7 @@ public:
 
 private:
     std::ostream& output_;
+    UInt256 starting_capital_;
     bool backtest_;
     bool aave_;
     std::int64_t interval_seconds_;

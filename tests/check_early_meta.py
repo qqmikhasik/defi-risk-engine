@@ -61,6 +61,12 @@ class ArchiveNode(EthereumFixture):
         raw = (DATA / "early-meta-source-24200000.json.gz").read_bytes()
         assert hashlib.sha256(raw).hexdigest() == "7566ab2b5ea538ae894e69760dd300e210aa08f239a3e23f4f8340fb4676b974"
         self.answers = {(m, json.dumps(p, sort_keys=True)): v for m, p, v in json.loads(gzip.decompress(raw))}
+        # На том же блоке дополнительно записаны вызовы SY и цен газа для оценки выхода.
+        costs = (DATA / "paper-rpc-24200000.json.gz").read_bytes()
+        assert hashlib.sha256(costs).hexdigest() == "271d7528d0499e88054d00810b48d9573ec5340ba6be6b010caa566cbad384d7"
+        for key, value in json.loads(gzip.decompress(costs)).items():
+            method, params = json.loads(key)
+            self.answers.setdefault((method, json.dumps(params, sort_keys=True)), value)
         self.missing = []
 
     def response(self, method, params):

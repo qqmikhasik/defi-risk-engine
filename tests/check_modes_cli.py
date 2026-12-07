@@ -4,6 +4,7 @@
 import gzip
 import json
 import os
+from morpho_fixture import environment as fixture_env, fixture_binary
 from pathlib import Path
 import subprocess
 import sys
@@ -94,22 +95,16 @@ def serve_synthetic_transport():
             raise ValueError(f"Неожиданный запрос теста: {request[0]}")
 
 
-def transport_environment(directory):
-    directory.mkdir()
-    launch = directory / "python3"
-    launch.write_text('#!/bin/sh\nexec "$DRE_TEST_REAL_PYTHON" -B "$DRE_TEST_WIRE_READER" --fixture\n',
-                      encoding="ascii")
-    launch.chmod(0o755)
-    return {**os.environ, "PATH": str(directory) + os.pathsep + os.environ["PATH"],
-            "DRE_TEST_REAL_PYTHON": sys.executable,
-            "DRE_TEST_WIRE_READER": str(Path(__file__).resolve()),
-            "DRE_TEST_WIRE_SCENARIO": "defaults"}
+def transport_environment():
+    return {**fixture_env(__file__, "--fixture"), "DRE_TEST_WIRE_SCENARIO": "defaults"}
 
 
 def run_config(binary, directory, fields, environment=None):
     config = directory / "settings.conf"
     config.write_text("".join(f"{key}={value}\n" for key, value in fields.items()), encoding="utf-8")
-    return subprocess.run([binary, "--config", str(config)], cwd=directory, env=environment,
+    command = fixture_binary(binary) if (environment and fields.get("mode") in ("paper-trading", "live")
+                                           and not fields.get("market", "").startswith("aave-v3:")) else binary
+    return subprocess.run([command, "--config", str(config)], cwd=directory, env=environment,
                           capture_output=True, encoding="utf-8", timeout=30)
 
 
@@ -311,7 +306,7 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory() as path:
             directory = Path(path)
             binary, examples = (Path(argument).resolve() for argument in sys.argv[1:])
-            environment = transport_environment(directory / "transport")
+            environment = transport_environment()
             check_settings(binary, examples, directory, environment)
             extra = directory / "other-markets"
             extra.mkdir()

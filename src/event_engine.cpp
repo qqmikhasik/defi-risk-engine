@@ -422,9 +422,9 @@ std::optional<Operation> RecommendationExecution::redeem(EventSource&, const Eve
 }
 
 EventEngine::EventEngine(EventSource& source, Execution& execution, RiskEvaluator evaluate,
-                         Position initial, std::optional<BlockRef> initial_block)
+                         Position initial, std::optional<BlockRef> initial_block, bool finalized_history)
     : source_(source), execution_(execution), evaluate_(std::move(evaluate)),
-      state_{std::move(initial), {}, std::nullopt, DataIssue::none, false} {
+      state_{std::move(initial), {}, std::nullopt, DataIssue::none, false}, finalized_history_(finalized_history) {
     if (!evaluate_) {
         throw std::invalid_argument("Циклу обработки требуется функция расчёта риска");
     }
@@ -562,6 +562,12 @@ void EventEngine::decide(const Event& event, State& state, EventResult& result) 
     result.decision = choose_action(state.position, *risk, event, result.exit_quote);
     if ((result.decision->action == Action::reduce_leverage ||
          result.decision->action == Action::increase_leverage) && result.decision->debt_amount == 0) {
+        if (result.decision->action == Action::reduce_leverage && risk->reduction_infeasible) {
+            result.status=EventStatus::reduction_infeasible;
+            result.decision->reason="Снижение плеча к цели недостижимо. По котировкам двух обменов ни один объём продажи залога не покрывает нужное погашение и расходы";
+            add_reason(result,result.decision->reason);
+            return;
+        }
         const auto limit = result.decision->action == Action::increase_leverage ? risk->increase_limit_bps : std::nullopt;
         const auto reason = limit ? "Рост долга недоступен: действующая цель выше разрешённого LTV (" +
                                     std::to_string(*limit) + " базисных пунктов)" :
@@ -631,6 +637,8 @@ EventResult EventEngine::process(const Event& event) {
     }
 
     if (event.kind == EventKind::reorg) {
+        if (finalized_history_)
+            throw std::invalid_argument("Реорганизация в финализированной истории блоков");
         roll_back(event, result);
         populate(state_, result);
         return result;
@@ -736,6 +744,7 @@ EventResult EventEngine::process(const Event& event) {
         active_->log_indices.insert(*event.log_index);
     }
     if (event.kind == EventKind::end_block) {
+        if (finalized_history_) checkpoints_.clear();
         checkpoints_.push_back({std::move(*active_), proposed, result.created_order});
         active_.reset();
     }
