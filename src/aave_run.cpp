@@ -290,6 +290,7 @@ int run_aave_points(const RunSettings& s, const std::string& version, const std:
     RunJournal journal(s, context);
     ConsoleOutput console(std::cout, s);
     console.legend();
+    if (observation->rate_wad) std::cout << "Фактор риска: изменение ставки дисконта Aave.\n";
     std::uint64_t sequence = 0;
     std::optional<AavePoint> previous;
     std::map<std::uint64_t, AavePoint> canonical;
