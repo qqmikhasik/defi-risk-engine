@@ -3,7 +3,12 @@
 
 import argparse
 from collections import deque
+from contextlib import ExitStack
+import filecmp
+import os
+import tempfile
 from dataclasses import dataclass
+from fractions import Fraction
 import hashlib
 import json
 from pathlib import Path
@@ -11,8 +16,11 @@ import signal
 import sys
 import time
 import urllib.error
+import urllib.parse
+import urllib.request
 
-from protocol_snapshot import MORPHO, MarketNotFound, Rpc, ZERO, hex_input, snapshot
+from network_checkpoint import NetworkCheckpoint
+from protocol_snapshot import MORPHO, MarketNotFound, Rpc, UnsupportedOracle, ZERO, hex_input, snapshot
 
 
 READ_METHODS = {
@@ -67,14 +75,38 @@ class DivergentBranch(ValueError):
     pass
 
 
+def indexed_rate_events(market, first, last):
+    """Независимый индекс Blockscout. Достаточно одного совпадения в окне RPC."""
+    params = urllib.parse.urlencode(dict(module="logs", action="getLogs", address=market,
+                                         fromBlock=first, toBlock=last, topic0=UPDATE_IMPLIED_RATE))
+    request = urllib.request.Request("https://eth.blockscout.com/api?" + params,
+                                     headers={"User-Agent": "defi-risk-engine"})
+    with urllib.request.urlopen(request, timeout=15) as response:
+        answer = json.load(response)
+    rows = answer.get("result")
+    if answer.get("status") == "0" and answer.get("message", "").lower() == "no logs found" and rows == []:
+        return False
+    if answer.get("status") != "1" or not isinstance(rows, list):
+        raise ValueError("Индексатор Blockscout не подтвердил полноту окна ставок")
+    for entry in rows:
+        if (entry["address"].lower() == market and first <= int(entry["blockNumber"], 16) <= last
+                and entry["topics"][0].lower() == UPDATE_IMPLIED_RATE):
+            return True
+    if rows:
+        raise ValueError("Индексатор вернул события вне окна ставок")
+    return False
+
+
 class BlockStream:
     """Принимает блок целиком после чтения привязанных к хешу логов и снимка."""
 
-    def __init__(self, nodes, market, account, read_snapshot=snapshot):
+    def __init__(self, nodes, market, account, read_snapshot=snapshot, index_has_rates=indexed_rate_events, checkpoint=None, paper_economics=False):
+        self.paper_economics = paper_economics
         self.nodes = nodes
         self.market = hex_input(market, 32)
         self.account = hex_input(account, 20)
         self.read_snapshot = read_snapshot
+        self.index_has_rates = index_has_rates
         self.source = None
         self.queued = deque()
         self.paused = None
@@ -84,7 +116,11 @@ class BlockStream:
         self.quotes = {}
         self.astate = None
 
+        if checkpoint:
+            checkpoint.restore(self, Header, Delivery)
+            return
         missing_market = None
+        last_error = None
         for index, node in enumerate(nodes):
             try:
                 if int(node.read("eth_chainId", []), 16) != 1:
@@ -99,12 +135,17 @@ class BlockStream:
             except MarketNotFound as error:
                 if missing_market is None:
                     missing_market = error
-            except RPC_ERRORS:
+            except RPC_ERRORS as error:
+                last_error = error
                 continue
         else:
             if missing_market is not None:
                 raise missing_market
-            raise ValueError("Нет доступного начального снимка выбранного рынка Ethereum")
+            message = "Нет доступного начального снимка выбранного рынка Ethereum"
+            # Текст HTTP-исключения может содержать приватный URL узла.
+            if last_error is not None:
+                message += f" ({type(last_error).__name__})"
+            raise ValueError(message)
 
     @staticmethod
     def _header(node, number):
@@ -120,7 +161,12 @@ class BlockStream:
         return str(int(hex_input(data, 9 * 32)[-64:], 16))
 
     def _observe(self, node, header):
-        result = self.read_snapshot(node, self.market, self.account, header.number)
+        if self.read_snapshot is snapshot:
+            canonical = dict(number=hex(header.number), hash=header.hash,
+                             parentHash=header.parent, timestamp=hex(header.timestamp))
+            result = snapshot(node, self.market, self.account, header.number, canonical_header=canonical)
+        else:
+            result = self.read_snapshot(node, self.market, self.account, header.number)
         if result["block_hash"] != header.hash:
             raise DivergentBranch("Снимок относится к другому хешу блока")
         result.setdefault("market_id", self.market)
@@ -131,9 +177,7 @@ class BlockStream:
             except RPC_ERRORS:
                 # Не подменяем отсутствующий MarketState ценой или старой ставкой.
                 pass
-            if result.get("oracle_type") == "ojo_pt_feed":
-                # Снимок Ojo уже содержит наблюдения своего рынка и обе цепочки фидов.
-                return result
+        if self.read_snapshot is snapshot and result.get("oracle_type") == "pendle_pt_to_asset_twap":
             try:
                 from protocol_oracle_history import observations
                 twap = observations(node, {"number": hex(header.number), "hash": header.hash,
@@ -151,6 +195,13 @@ class BlockStream:
             except (ImportError, *RPC_ERRORS):
                 # Фактические балансы и price() остаются доступны независимо от формулы.
                 pass
+        if self.paper_economics and "twap_cumulative_now" in result:
+            from morpho_twap_execution import SY_TOKENS, execution_inputs
+            if result.get("pendle_market") in SY_TOKENS:
+                try:
+                    result.update(execution_inputs(node, result))
+                except RPC_ERRORS:
+                    pass
         return result
 
     def implied_rates(self, block_hash, seconds):
@@ -178,6 +229,11 @@ class BlockStream:
             headers = {}
             logs = node.read("eth_getLogs", [{"address": market, "topics": [UPDATE_IMPLIED_RATE],
                                              "fromBlock": hex(start), "toBlock": hex(end)}])
+            if not isinstance(logs, list):
+                raise ValueError("Узел вернул неверный формат истории ставок")
+            if not logs and self.index_has_rates(market, start, end):
+                raise ValueError(f"Неполная история ставок: узел вернул пустое окно {start}–{end}, "
+                                 "а Blockscout нашёл события")
             by_index = {}
             for log in logs:
                 number = int(log["blockNumber"], 16)
@@ -305,7 +361,13 @@ class BlockStream:
 
         accepted = self.astate.header
         try:
-            if self._header(node, hex(accepted.number)).hash != accepted.hash:
+            if head.number == accepted.number:
+                parent_ok = head.hash == accepted.hash
+            elif head.number == accepted.number + 1:
+                parent_ok = head.parent == accepted.hash
+            else:
+                parent_ok = self._header(node, hex(accepted.number)).hash == accepted.hash
+            if not parent_ok:
                 return self._resolve_fork(node, head)
             if head.number > accepted.number + 1 and self.paused is None:
                 return self._interrupt("stale_data")
@@ -338,13 +400,22 @@ class BlockStream:
         if observation is None or not observation.get("pendle_market"):
             return [MISSING, MISSING, "0"]
         try:
-            from protocol_quotes import quote_leg
-            quote = quote_leg(self.nodes[self.source], block_hash, observation["pendle_market"],
-                              leg, int(amount))
+            from protocol_quotes import quote_with_oracle, susde_usdc_price
+            node = self.nodes[self.source]
+            try:
+                base_price = susde_usdc_price(node, block_hash)
+            except RPC_ERRORS:
+                base_price = None
+            pt_price = Fraction(int(observation["oracle_price"]), 10**36)
+            quote = quote_with_oracle(node, block_hash, observation["pendle_market"], leg, amount,
+                                      pt_usdc=pt_price, base_usdc=base_price,
+                                      include_costs=observation.get("morpho_gas_sample"))
         except (ImportError, *RPC_ERRORS):
             return [MISSING, MISSING, "0"]
         result = [field(quote.get("amount_out")), field(quote.get("oracle_amount_out")),
                   "1" if quote.get("pool_missing") else "0"]
+        if quote.get("pool_fee_usdc") is not None:
+            result.extend([str(quote["pool_fee_usdc"]), str(quote["slippage_usdc"])])
         self.quotes[key] = result
         return result
 
@@ -356,7 +427,21 @@ class BlockStream:
             if number >= active.number:
                 continue
             recorded = self.quotes.get((prior.hash, leg, amount))
-            if recorded and recorded[0] != MISSING and recorded[1] != MISSING:
+            if recorded and recorded[0] != MISSING and recorded[1] == MISSING:
+                # Старые checkpoint сохраняли только котировку пула. Дополняем её ценой того же блока.
+                from protocol_quotes import TOKENS, oracle_output, susde_usdc_price
+                observation = self.observations.get(prior.hash, {})
+                if observation.get("pendle_market") in TOKENS and leg != "redeem_pt":
+                    try:
+                        pt_price = Fraction(int(observation["oracle_price"]), 10**36)
+                        base = susde_usdc_price(self.nodes[self.source], prior.hash)
+                        recorded[1] = field(oracle_output(leg, int(amount), pt_price, base))
+                    except RPC_ERRORS:
+                        pass
+            if recorded is None and prior.hash in self.observations:
+                # В сохранённом каноническом блоке можно восстановить котировку на нужный объём.
+                recorded = self.quote_leg(prior.hash, leg, amount)
+            if recorded and recorded[0] != MISSING and recorded[1] != MISSING and int(recorded[1]) > 0:
                 return [*header_fields(prior), *recorded[:2]]
         return [MISSING]
 
@@ -368,13 +453,44 @@ def encode(value):
 class Recorder:
     """Фиксирует только полностью обработанные C++ циклом запросы."""
 
-    def __init__(self, path, source=None):
+    def __init__(self, path, source=None, checkpoint=None):
         if source not in (None, SYNTHETIC_PAPER_SOURCE):
             raise ValueError("Неизвестное происхождение записи")
-        self.file = path.open("xb") if path else None
-        self.digest = hashlib.sha256()
+        self.checkpoint = checkpoint
         self.staged = []
-        self._write(encode({"schema": 1, "source": source} if source else {"schema": 1}))
+        self.pending_path = None
+        self.digest = hashlib.sha256()
+        header = encode({"schema": 1, "source": source} if source else {"schema": 1})
+        if path and checkpoint and checkpoint.replaying:
+            # Сначала воссоздаём полную запись во временном файле на том же томе.
+            with tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name+".recover-",
+                                             delete=False) as candidate:
+                self.file = candidate
+                replacement = Path(candidate.name)
+                try:
+                    self._write(header)
+                    for frame in checkpoint.history():
+                        self._write(encode(frame))
+                    candidate.flush()
+                    os.fsync(candidate.fileno())
+                    if path.exists():
+                        if path.is_symlink() or not path.is_file():
+                            raise ValueError("Для восстановления требуется обычный файл доставки")
+                        if not filecmp.cmp(path, replacement, shallow=False):
+                            os.link(path, str(replacement)+".damaged")
+                    replacement.replace(path)
+                finally:
+                    replacement.unlink(missing_ok=True)
+            self.file = path.open("ab")
+        elif path and checkpoint:
+            if path.exists() or path.is_symlink():
+                raise FileExistsError("Путь записи доставки уже занят: " + str(path))
+            self.file = None
+            self.pending_path = path
+            self.header = header
+        else:
+            self.file = path.open("xb") if path else None
+            self._write(header)
 
     def _write(self, line):
         if self.file:
@@ -382,15 +498,21 @@ class Recorder:
             self.digest.update(line)
 
     def stage(self, request, reply):
-        if self.file:
-            self.staged.append(encode([request, reply]))
+        if self.checkpoint or self.file:
+            self.staged.append((request, reply))
 
-    def accept(self):
+    def accept(self, stream=None):
+        if self.checkpoint:
+            self.checkpoint.commit(stream, self.staged)
+        if self.pending_path:
+            self.file = self.pending_path.open("xb")
+            self.pending_path = None
+            self._write(self.header)
         if self.file:
-            for line in self.staged:
-                self._write(line)
+            for frame in self.staged:
+                self._write(encode(frame))
             self.file.flush()
-            self.staged.clear()
+        self.staged.clear()
 
     def __enter__(self):
         return self
@@ -461,16 +583,27 @@ def wire_event(event):
     topics = log.get("topics", [])
     if len(topics) == 2 and topics[0].lower() == UPDATE_IMPLIED_RATE:
         implied_rate = int(hex_input(log["data"], 32), 16)
-    return ["EVENT", event.kind, *header_fields(event.header), event.issue, field(event.ancestor or None),
+    issue = event.issue
+    if issue == "none" and event.kind == "end_block" and snapshot.get("stale_oracle_feed"):
+        issue = "stale_oracle_feed"
+    return ["EVENT", event.kind, *header_fields(event.header), issue, field(event.ancestor or None),
             field(event.index), field(event.parent_timestamp), field(log.get("address")),
             ",".join(log.get("topics", [])) or MISSING, field(log.get("data")),
             *(field(snapshot.get(key)) for key in OBSERVATION_FIELDS),
             field(implied_rate),
             *(field(snapshot.get(key)) for key in TWAP_FIELDS),
             *([field(snapshot.get("reserve_price")), field(snapshot.get("switch_at"))]
-              if snapshot.get("switch_at") is not None or snapshot.get("oracle_type") == "ojo_pt_feed" else []),
+              if (snapshot.get("switch_at") is not None or snapshot.get("oracle_type") in ("ojo_pt_feed", "meta_pendle_twap")
+                  or snapshot.get("linear_numerator") is not None) else []),
+            *([field(snapshot["linear_numerator"]), field(snapshot["linear_denominator"])]
+              if snapshot.get("linear_numerator") is not None else []),
+            *([field(snapshot["meta_backup_numerator"]), field(snapshot["meta_backup_denominator"]),
+               "primary" if snapshot["meta_active"] == snapshot["meta_primary"] else "backup"]
+              if snapshot.get("oracle_type") == "meta_pendle_twap" else []),
             *([field(snapshot.get(key)) for key in HYBRID_FIELDS]
-              if snapshot.get("oracle_type") == "ojo_pt_feed" else [])]
+              if snapshot.get("oracle_type") == "ojo_pt_feed" else []),
+            *(["morpho-gas-22516665-v1", snapshot["available_borrow_assets"]]
+              if event.kind == "start" and snapshot.get("morpho_gas_sample") else [])]
 
 
 def records_from_stdin():
@@ -487,29 +620,47 @@ def reply_to_stdout(words):
     print("\t".join(words), flush=True)
 
 
-def ethereum_stream(request):
+def ethereum_stream(request, checkpoint=None):
     nodes = [ReadOnlyRpc(url) for url in request[4:]]
-    return BlockStream(nodes, request[2], request[3] if request[1] == "live" else ZERO)
+    return BlockStream(nodes, request[2], request[3] if request[1] == "live" else ZERO,
+                       checkpoint=checkpoint, paper_economics=request[1] == "paper-trading")
 
 
 def serve_live(options, *, open_stream=ethereum_stream, source=None):
     stream = None
-    with Recorder(options.record, source) as recording:
+    with ExitStack() as stack:
+        path = getattr(options, "checkpoint", None)
+        checkpoint = NetworkCheckpoint(path, getattr(options, "lease_fd", None)) if path else None
+        if checkpoint:
+            stack.callback(checkpoint.finish_session)
         for request in records_from_stdin():
             if request == ["META"]:
-                reply_to_stdout(["META", field(source), MISSING])
+                reply_to_stdout(["META", field(source), MISSING] + (["checkpoint"] if checkpoint else []))
                 continue
             if request[0] == "INIT" and len(request) >= 5 and stream is None:
-                stream = open_stream(request)
-                response = wire_event(stream.initial)
+                if checkpoint:
+                    checkpoint.identity(request, source, options.record)
+                restoring = checkpoint and checkpoint.replaying
+                stream = open_stream(request, checkpoint) if restoring else open_stream(request)
+                recording = stack.enter_context(Recorder(options.record, source, checkpoint))
                 # Секреты доступа к узлу никогда не входят в запись.
                 request = ["INIT"]
-            elif request == ["ACCEPT"]:
-                recording.accept()
-                reply_to_stdout(["ACCEPTED"])
-                continue
+                if restoring:
+                    reply_to_stdout(checkpoint.recorded(request))
+                    continue
+                response = wire_event(stream.initial)
             elif stream is None:
                 raise ValueError("Источник Ethereum не инициализирован")
+            elif request == ["ACCEPT"]:
+                if checkpoint and checkpoint.replaying:
+                    checkpoint.accepted_replay()
+                else:
+                    recording.accept(stream)
+                reply_to_stdout(["ACCEPTED"])
+                continue
+            elif checkpoint and checkpoint.replaying:
+                reply_to_stdout(checkpoint.recorded(request))
+                continue
             elif request == ["NEXT"]:
                 response = wire_event(stream.next())
             elif len(request) == 4 and request[0] == "QUOTE":
@@ -520,7 +671,8 @@ def serve_live(options, *, open_stream=ethereum_stream, source=None):
                 try:
                     rows = stream.implied_rates(request[1], int(request[2]))
                     response = ["HISTORY", *(f"{stamp}:{rate}:{hash_}" for stamp, rate, hash_ in rows)]
-                except RPC_ERRORS:
+                except RPC_ERRORS as error:
+                    print(f"Предупреждение: загрузка истории остановлена: {error}", file=sys.stderr, flush=True)
                     response = ["HISTORY", MISSING]
             else:
                 raise ValueError("Неизвестный запрос к источнику")
@@ -543,6 +695,8 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--record", type=Path)
     mode.add_argument("--replay", type=Path)
+    parser.add_argument("--checkpoint", type=Path)
+    parser.add_argument("--lease-fd", type=int)
     options = parser.parse_args()
     signal.signal(signal.SIGTERM, terminate)
     try:
@@ -552,7 +706,7 @@ def main():
             serve_live(options)
     except (KeyboardInterrupt, BrokenPipeError):
         return 0
-    except (OSError, ValueError, TypeError, KeyError) as error:
+    except (UnsupportedOracle, OSError, ValueError, TypeError, KeyError) as error:
         print(f"Ошибка источника рынка: {error}", file=sys.stderr)
         return 1
     return 0

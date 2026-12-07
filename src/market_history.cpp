@@ -63,8 +63,17 @@ MarketHistory::MarketHistory(const Dataset& data, const RunSettings& settings) :
     const bool synthetic = provenance == "synthetic";
     const bool historical_overlay = provenance == "historical_simulated_execution";
     simulated_quotes_ = synthetic || historical_overlay;
+    const auto cost_columns = data.query(
+        "SELECT name FROM pragma_table_info('quotes') WHERE name IN ('pool_fee_usdc','slippage_usdc')");
+    if (cost_columns.size() == 1)
+        throw std::invalid_argument("Для расходов котировки нужны комиссия и проскальзывание");
+    has_quote_costs_ = cost_columns.size() == 2;
     const auto oracle_kind = data.meta("oracle_kind");
-    twap_ = oracle_kind == "pendle_pt_to_asset_twap";
+    meta_twap_ = oracle_kind == "meta_pendle_twap";
+    twap_ = oracle_kind == "pendle_pt_to_asset_twap" || meta_twap_;
+    has_liquidity_ = !data.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='morpho_liquidity'").empty();
+    if (meta_twap_ && data.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='morpho_meta_twap'").empty())
+        throw std::invalid_argument("Для MetaOracle нет данных о резервном и действующем источниках");
     if (!(synthetic && oracle_kind == "synthetic-linear") && !twap_)
         throw std::invalid_argument("Неподдерживаемый компонент оракула " + data.meta("oracle_address"));
     if (!twap_ && !settings.has_depeg) throw std::invalid_argument("depeg: обязателен для линейного Morpho");
@@ -73,7 +82,7 @@ MarketHistory::MarketHistory(const Dataset& data, const RunSettings& settings) :
     if (historical_overlay && !indexed_morpho_)
         throw std::invalid_argument("Исторический сценарий требует рыночные индексы Morpho");
     maturity_ = std::stoll(data.meta("maturity"));
-    epsilon_ = settings.epsilon;
+    twap_config_ = settings.twap_config();
     if (twap_) {
         const auto days = std::stoll(data.meta("calibration_days"));
         if (days!=1 && days!=3 && days!=7 && days!=14) throw std::invalid_argument("calibration_days: 1, 3, 7 или 14");
@@ -116,20 +125,38 @@ std::optional<MarketObservation> MarketHistory::observation(const BlockRef& ref)
     if (twap_) {
         auto rows = data_.query("SELECT cumulative_before,cumulative_now,duration,sy_index,py_index,cached,scale "
                                 "FROM pendle_twap WHERE hash=?", {ref.hash});
-        if (rows.empty()) return {};
+        if (rows.size() != 1 || ref.timestamp < 0 || maturity_ < 0 || o.oracle == 0 || o.redemption_den == 0)
+            return {};
         const auto& t=rows[0];
+        if (field(t,5) != "0" && field(t,5) != "1") return {};
         const auto duration=std::stoull(field(t,2));
         if (!duration || duration>std::numeric_limits<std::uint32_t>::max()) return {};
         PendleTwap state{UInt256(field(t,0)),UInt256(field(t,1)),static_cast<std::uint32_t>(duration),
             static_cast<std::uint64_t>(ref.timestamp),static_cast<std::uint64_t>(maturity_),
             UInt256(field(t,3)),UInt256(field(t,4)),field(t,5)=="1"};
-        if (pendle_pt_to_asset(state)*UInt256(field(t,6)) != o.oracle || o.oracle==0) return {};
+        const auto pt = pendle_pt_to_asset(state);
+        const UInt256 scale(field(t,6));
+        if (meta_twap_) {
+            const auto meta = data_.query(
+                "SELECT backup_numerator,backup_denominator,backup_price,active,switch_at FROM morpho_meta_twap "
+                "WHERE hash=? AND (switch_at IS NULL OR (typeof(switch_at)='integer' AND switch_at>0))", {ref.hash});
+            if (meta.size() != 1) return {};
+            const auto& m = meta.front();
+            const auto& active = field(m,3);
+            const UInt256 backup(field(m,2));
+            if ((active != "primary" && active != "backup") ||
+                !matches_meta_twap_price(pt, scale, UInt256(field(m,0)), UInt256(field(m,1)), backup,
+                                         active == "primary", o.oracle)) return {};
+            if (m.at(4)) {
+                o.reserve_price = backup;
+                o.switch_at = std::stoll(*m.at(4));
+            }
+        } else if (pt * scale != o.oracle) return {};
         return o;
     }
-    const auto remaining = std::max<std::int64_t>(0, maturity_ - ref.timestamp);
-    const auto discount = o.discount_wad * UInt256(remaining) / UInt256(kYear);
-    if (discount >= kWad || o.oracle == 0 || o.redemption_den == 0 ||
-        o.base_price * (kWad-discount) / kWad != o.oracle) return {};
+    if (ref.timestamp < 0 || maturity_ < 0 || o.oracle == 0 || o.redemption_den == 0 ||
+        linear_discount_price(ref.timestamp, maturity_, o.discount_wad, o.base_price, kWad) != o.oracle)
+        return {};
     // Таблица присутствует в записях рынка с мета-оракулом. Источник сохраняет его таймер.
     if (!data_.query("SELECT name FROM sqlite_master WHERE type='table' AND name='oracle_switch'").empty()) {
         auto timer = data_.query("SELECT reserve_price,switch_at FROM oracle_switch WHERE hash=?", {ref.hash});
@@ -141,6 +168,13 @@ std::optional<MarketObservation> MarketHistory::observation(const BlockRef& ref)
     return o;
 }
 bool MarketHistory::uses_twap() const { return twap_; }
+
+std::optional<UInt256> MarketHistory::available_borrow(const BlockRef& ref) const {
+    if (!has_liquidity_) return {};
+    const auto rows = data_.query("SELECT available_usdc FROM morpho_liquidity WHERE hash=?", {ref.hash});
+    if (rows.size() != 1) throw std::invalid_argument("Нет доступной ликвидности на блоке " + std::to_string(ref.number));
+    return UInt256(field(rows.front(),0));
+}
 
 std::optional<MorphoBorrowIndex> MarketHistory::borrow_index(const BlockRef& ref) const {
     if (!indexed_morpho_) return {};
@@ -188,13 +222,11 @@ std::optional<MarketForecast> MarketHistory::forecast(const Position& p,const Ev
         const auto seconds=data_.query("SELECT duration FROM pendle_twap WHERE hash=?",{e.block.hash});
         if (seconds.empty()) return {};
         TwapRiskInput inputs{trades,e.block.timestamp,maturity_,std::stoll(field(seconds[0],0)),real(o.lltv_wad)/1e18};
-        TwapRiskConfig config;
-        config.epsilon=epsilon_;
         auto model=calibrate_twap_jumps(trades,since,e.block.timestamp);
         // FNV-1a над хешем блока стабилен между процессами и не зависит от std::hash.
         std::uint64_t event_key=14695981039346656037ULL;
         for (unsigned char c:e.block.hash) event_key=(event_key^c)*1099511628211ULL;
-        last_forecast_=estimate_twap_risk(inputs,model,config,event_key);
+        last_forecast_=estimate_twap_risk(inputs,model,twap_config_,event_key);
         forecast_at_=e.block.timestamp;
         forecast_block_=e.block.hash;
     }
@@ -231,14 +263,21 @@ std::optional<Event> MarketHistory::next() {
 }
 QuoteResponse MarketHistory::quote(const QuoteRequest& req) {
     const auto leg = leg_name(req.leg);
-    const auto stored = data_.query("SELECT amount_out,oracle_out,missing FROM quotes "
-        "WHERE hash=? AND leg=? AND amount_in=?", {req.block.hash,leg,req.amount_in.str()});
+    const std::string columns = has_quote_costs_ ? ",pool_fee_usdc,slippage_usdc" : "";
+    const auto sql = "SELECT amount_out,oracle_out,missing" + columns +
+        " FROM quotes WHERE hash=? AND leg=? AND amount_in=?";
+    const auto stored = data_.query(sql.c_str(), {req.block.hash,leg,req.amount_in.str()});
     if (!stored.empty()) {
         const auto& r = stored.front();
         QuoteResponse q;
         if (r[0]) q.amount_out = UInt256(*r[0]);
         if (r[1]) q.oracle_amount_out = UInt256(*r[1]);
         q.pool_missing = field(r,2) == "1";
+        if (has_quote_costs_ && (r[3] || r[4])) {
+            if (!q.amount_out || q.pool_missing)
+                throw std::invalid_argument("Расходы пула требуют подтверждённую котировку");
+            q.included_costs = {UInt256(field(r,3)), {}, UInt256(field(r,4))};
+        }
         return q;
     }
     if (simulated_quotes_) {

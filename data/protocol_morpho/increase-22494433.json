@@ -1,0 +1,148 @@
+{
+  "ancestors": [
+    {
+      "hash": "0x62c3681d8669f17404f73553e9f80b987c48f0ee0374a1d55df63b239fde4fa6",
+      "number": "0x1573cdf",
+      "parentHash": "0xb89f55a086b68f3b04ace9cb6b21b0f1ca33e6c10447b8b82e119fec57cb503e",
+      "timestamp": "0x6826f62b"
+    },
+    {
+      "hash": "0xdac2a302f8d36f665df3d6d2c20864e8af7212bf7b61ad872846496c0c2f0e8a",
+      "number": "0x1573ce0",
+      "parentHash": "0x62c3681d8669f17404f73553e9f80b987c48f0ee0374a1d55df63b239fde4fa6",
+      "timestamp": "0x6826f637"
+    }
+  ],
+  "balancer_fee_wad": 2000000000000000,
+  "base_for_one_usdc": 851153689284502565,
+  "block": "0x34682522fb171c7f0a3c7480ce46c9a8ca742ce6c5e38097d2727b720c44a4bd",
+  "feeds": {
+    "eth": [
+      129127208515966873714,
+      257425000000,
+      1747383685,
+      1747383707,
+      129127208515966873714
+    ],
+    "usdc": [
+      55340232221128655175,
+      99986000,
+      1747382403,
+      1747382423,
+      55340232221128655175
+    ]
+  },
+  "gas_price_wei": 1857602765,
+  "gas_used": 775028,
+  "pendle_for_one_base": [
+    1193237146674673612,
+    1000000000000000000,
+    260519212770539,
+    590844115,
+    1018552885143015850
+  ],
+  "prior_position": [
+    0,
+    7990405223720,
+    9215290321576512922
+  ],
+  "rebalance_quotes": [
+    {
+      "base_out": 56425800088540370587,
+      "pendle": [
+        67330589926560451739,
+        56425800088540370587,
+        14700273877970054,
+        33339520557,
+        1018552851905151904
+      ],
+      "usdc_in": 66293348
+    }
+  ],
+  "receipt_logs": {
+    "969": {
+      "address": "0xbbbbbbbbbb9cc5e90e3b3af64bdaf62c37eeffcb",
+      "data": "0x00000000000000000000000000000000000000000000000000000000042c1d80",
+      "topics": [
+        "0xc76f1b4fe4396ac07a9fa55a415d4ca430e72651d37d3401f3bed7cb13fc4f12",
+        "0x000000000000000000000000d15ee298b9e629cde7e45745d1f550e7e954bcb4",
+        "0x000000000000000000000000a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"
+      ]
+    },
+    "996": {
+      "address": "0x4339ffe2b7592dc783ed13cce310531ab366deac",
+      "data": "0x000000000000000000000000000000000000000000000004695d80ec63388818fffffffffffffffffffffffffffffffffffffffffffffffc4d953090c884cd97000000000000000000000000000000000000000000000000003f1f7a82d7494100000000000000000000000000000000000000000000000000327f9535790766",
+      "topics": [
+        "0x829000a5bc6a12d46e30cdcecd7c56b1efd88f6d7d059da6734a04f3764557c4",
+        "0x000000000000000000000000888888888889758f76e7103c6cbf23abbf58f946",
+        "0x000000000000000000000000d15ee298b9e629cde7e45745d1f550e7e954bcb4"
+      ]
+    },
+    "1000": {
+      "address": "0xbbbbbbbbbb9cc5e90e3b3af64bdaf62c37eeffcb",
+      "data": "0x000000000000000000000000000000000000000000000004695d80ec63388818",
+      "topics": [
+        "0xa3b9472a1399e17e123f3c2e6586c23e504184d504de59cdaa2b375e880c6184",
+        "0xbc552f0b14dd6f8e60b760a534ac1d8613d3539153b4d9675d697e048f2edc7e",
+        "0x000000000000000000000000d15ee298b9e629cde7e45745d1f550e7e954bcb4",
+        "0x000000000000000000000000c295007e361c22b989f709274a0ff3680bef0833"
+      ]
+    },
+    "1005": {
+      "address": "0xbbbbbbbbbb9cc5e90e3b3af64bdaf62c37eeffcb",
+      "data": "0x000000000000000000000000d15ee298b9e629cde7e45745d1f550e7e954bcb400000000000000000000000000000000000000000000000000000000042c1d8000000000000000000000000000000000000000000000000000003f3a41f160c2",
+      "topics": [
+        "0x570954540bed6b1304a87dfe815a5eda4a648f7097a16240dcd85c9b5fd42a43",
+        "0xbc552f0b14dd6f8e60b760a534ac1d8613d3539153b4d9675d697e048f2edc7e",
+        "0x000000000000000000000000c295007e361c22b989f709274a0ff3680bef0833",
+        "0x000000000000000000000000d15ee298b9e629cde7e45745d1f550e7e954bcb4"
+      ]
+    }
+  },
+  "snapshot": {
+    "account": "0xc295007e361c22b989f709274a0ff3680bef0833",
+    "base_feed": "0x559d4ab011541a3cc0ca893bfcfa1df40c6531d7",
+    "base_feed_answer": "981785013387025134",
+    "block_hash": "0x34682522fb171c7f0a3c7480ce46c9a8ca742ce6c5e38097d2727b720c44a4bd",
+    "block_number": 22494433,
+    "borrow_rate_wad": "1877992354",
+    "borrow_shares": "77509852214762",
+    "collateral": "90594632915996530098",
+    "collateral_token": "0x3b3fb9c57858ef816833dc91565efcd85d96f634",
+    "expiry": 1753920000,
+    "feed_updated_at": 1747383875,
+    "irm": "0x870ac11d48b15db9a138cf899d20f13f79ba00bc",
+    "last_update": 1747383875,
+    "lltv_wad": "915000000000000000",
+    "loan_token": "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+    "market_id": "0xbc552f0b14dd6f8e60b760a534ac1d8613d3539153b4d9675d697e048f2edc7e",
+    "oracle": "0x1376913337cec523b4ddead8a60edb1fa43ff1e3",
+    "oracle_price": "981785013387025134000000",
+    "oracle_runtime_sha256": "035ac54a5a1dff503069ae83bfdef6e064be8d2354ebcde9ba6f28a4622c130f",
+    "oracle_scale_factor": "1000000",
+    "oracle_type": "pendle_pt_to_asset_twap",
+    "parent_hash": "0xdac2a302f8d36f665df3d6d2c20864e8af7212bf7b61ad872846496c0c2f0e8a",
+    "pendle_market": "0x4339ffe2b7592dc783ed13cce310531ab366deac",
+    "timestamp": 1747383875,
+    "total_borrow_assets": "603648499954",
+    "total_borrow_shares": "599504427053908864",
+    "twap_seconds": 900
+  },
+  "twap": {
+    "block_hash": "0x34682522fb171c7f0a3c7480ce46c9a8ca742ce6c5e38097d2727b720c44a4bd",
+    "block_number": 22494433,
+    "cache_index": 1,
+    "cumulative_before": "357262975202995288310988",
+    "cumulative_now": "357342801008429001552228",
+    "expiry": 1753920000,
+    "price": "981785013387025134000000",
+    "py_index_stored": "1171875197606923166",
+    "py_last_block": 22494433,
+    "scale": "1000000",
+    "sy_index": "1171875197606923166",
+    "timestamp": 1747383875,
+    "twap_seconds": 900
+  },
+  "tx": "0x1a2dce0aabc8822a5ced035eb3c2956d639dfc1288b7e45e555fcc56c3a86811",
+  "usdc_for_one_base": 1170181
+}

@@ -64,6 +64,7 @@ def threshold_rows(binary, folder):
             path=folder/"decisions.jsonl.gz"
             head,events,checksum=records(path)
             check_legend(out.stdout,True)
+            assert "Фактор риска: изменение ставки дисконта Aave." in out.stdout.splitlines()
             assert head["start_block"]==events[0]["block"]
             assert head["settings"]==dict(mode=mode,market="aave-v3:"+pt,account=fields.get("account"),
                                          capital_usdc="0" if mode=="live" else "100000000",
@@ -86,6 +87,7 @@ def threshold_rows(binary, folder):
                 actual=[int(t) for t in re.findall(r"^\[(\d+)\] Состояние на блоке",out.stdout,re.M)]
                 expected=[1000,1060,1599,2200] if interval else [1000,1600,2200]
                 assert actual==expected,(mode,interval,actual)
+                assert not re.search(r"^Aave HF_wad=", out.stdout, re.M), (mode,interval)
             outcomes[mode]=head
     return outcomes
 
@@ -116,6 +118,7 @@ def paired_cli(binary, examples, folder):
                           {**environment,"DRE_TEST_WIRE_SCENARIO":"recommendations"})
         assert result.returncode==0, result.stderr
         _,events,_=records(directory/"decisions.jsonl.gz")
+        assert "Фактор риска: рост долга и depeg." in result.stdout.splitlines()
         assert {e["decision"]["action"] for e in events}=={"hold","reduce_leverage","increase_leverage","close"}
         for event in events:
             d=event["decision"]

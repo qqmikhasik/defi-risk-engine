@@ -1,0 +1,338 @@
+[
+  {
+    "hash": "0x3e7400db8f73cfa443e9a49fce8b22098a071ad11560533786f8349cd6add604",
+    "height": 22470514,
+    "inputs": [
+      [
+        "Curve_coin0",
+        "0x9c7809c813bcc67e288c56d5ce5e0225996bfcd2",
+        "c66106570000000000000000000000000000000000000000000000000000000000000000"
+      ],
+      [
+        "Curve_coin1",
+        "0x9c7809c813bcc67e288c56d5ce5e0225996bfcd2",
+        "c66106570000000000000000000000000000000000000000000000000000000000000001"
+      ],
+      [
+        "UniswapV2_token0",
+        "0x2289f64e11a3c6a3e23d5f0c705bb0bb7661278a",
+        "0dfe1681"
+      ],
+      [
+        "UniswapV2_token1",
+        "0x2289f64e11a3c6a3e23d5f0c705bb0bb7661278a",
+        "d21220a7"
+      ],
+      [
+        "UniswapV2_factory",
+        "0x2289f64e11a3c6a3e23d5f0c705bb0bb7661278a",
+        "c45a0155"
+      ],
+      [
+        "UniswapV3_token0",
+        "0x4e0f19d310c31be732bae1a53b465087fdbdeab8",
+        "0dfe1681"
+      ],
+      [
+        "UniswapV3_token1",
+        "0x4e0f19d310c31be732bae1a53b465087fdbdeab8",
+        "d21220a7"
+      ],
+      [
+        "UniswapV3_factory",
+        "0x4e0f19d310c31be732bae1a53b465087fdbdeab8",
+        "c45a0155"
+      ]
+    ],
+    "responses": [
+      [
+        "eth_call",
+        [
+          {
+            "data": "0xc66106570000000000000000000000000000000000000000000000000000000000000000",
+            "to": "0x9c7809c813bcc67e288c56d5ce5e0225996bfcd2"
+          },
+          {
+            "blockHash": "0x3e7400db8f73cfa443e9a49fce8b22098a071ad11560533786f8349cd6add604",
+            "requireCanonical": true
+          }
+        ],
+        "0x000000000000000000000000a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+        "https://rpc.mevblocker.io"
+      ],
+      [
+        "eth_call",
+        [
+          {
+            "data": "0xc66106570000000000000000000000000000000000000000000000000000000000000001",
+            "to": "0x9c7809c813bcc67e288c56d5ce5e0225996bfcd2"
+          },
+          {
+            "blockHash": "0x3e7400db8f73cfa443e9a49fce8b22098a071ad11560533786f8349cd6add604",
+            "requireCanonical": true
+          }
+        ],
+        "0x0000000000000000000000009d39a5de30e57443bff2a8307a4256c8797a3497",
+        "https://rpc.mevblocker.io"
+      ],
+      [
+        "eth_call",
+        [
+          {
+            "data": "0x0dfe1681",
+            "to": "0x2289f64e11a3c6a3e23d5f0c705bb0bb7661278a"
+          },
+          {
+            "blockHash": "0x3e7400db8f73cfa443e9a49fce8b22098a071ad11560533786f8349cd6add604",
+            "requireCanonical": true
+          }
+        ],
+        "0x0000000000000000000000009d39a5de30e57443bff2a8307a4256c8797a3497",
+        "https://rpc.mevblocker.io"
+      ],
+      [
+        "eth_call",
+        [
+          {
+            "data": "0xd21220a7",
+            "to": "0x2289f64e11a3c6a3e23d5f0c705bb0bb7661278a"
+          },
+          {
+            "blockHash": "0x3e7400db8f73cfa443e9a49fce8b22098a071ad11560533786f8349cd6add604",
+            "requireCanonical": true
+          }
+        ],
+        "0x000000000000000000000000a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+        "https://rpc.mevblocker.io"
+      ],
+      [
+        "eth_call",
+        [
+          {
+            "data": "0xc45a0155",
+            "to": "0x2289f64e11a3c6a3e23d5f0c705bb0bb7661278a"
+          },
+          {
+            "blockHash": "0x3e7400db8f73cfa443e9a49fce8b22098a071ad11560533786f8349cd6add604",
+            "requireCanonical": true
+          }
+        ],
+        "0x0000000000000000000000005c69bee701ef814a2b6a3edd4b1652cb9cc5aa6f",
+        "https://rpc.mevblocker.io"
+      ],
+      [
+        "eth_call",
+        [
+          {
+            "data": "0x0dfe1681",
+            "to": "0x4e0f19d310c31be732bae1a53b465087fdbdeab8"
+          },
+          {
+            "blockHash": "0x3e7400db8f73cfa443e9a49fce8b22098a071ad11560533786f8349cd6add604",
+            "requireCanonical": true
+          }
+        ],
+        "0x0000000000000000000000009d39a5de30e57443bff2a8307a4256c8797a3497",
+        "https://rpc.mevblocker.io"
+      ],
+      [
+        "eth_call",
+        [
+          {
+            "data": "0xd21220a7",
+            "to": "0x4e0f19d310c31be732bae1a53b465087fdbdeab8"
+          },
+          {
+            "blockHash": "0x3e7400db8f73cfa443e9a49fce8b22098a071ad11560533786f8349cd6add604",
+            "requireCanonical": true
+          }
+        ],
+        "0x000000000000000000000000a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+        "https://rpc.mevblocker.io"
+      ],
+      [
+        "eth_call",
+        [
+          {
+            "data": "0xc45a0155",
+            "to": "0x4e0f19d310c31be732bae1a53b465087fdbdeab8"
+          },
+          {
+            "blockHash": "0x3e7400db8f73cfa443e9a49fce8b22098a071ad11560533786f8349cd6add604",
+            "requireCanonical": true
+          }
+        ],
+        "0x0000000000000000000000001f98431c8ad98523631ae4a59f267346ea31f984",
+        "https://rpc.mevblocker.io"
+      ]
+    ]
+  },
+  {
+    "hash": "0xc0b54bd8aaf33599b5cfd9553ba47d1edc0887c9f71e09bf127599f4ce6cfb18",
+    "height": 26578487,
+    "inputs": [
+      [
+        "Curve_coin0",
+        "0x9c7809c813bcc67e288c56d5ce5e0225996bfcd2",
+        "c66106570000000000000000000000000000000000000000000000000000000000000000"
+      ],
+      [
+        "Curve_coin1",
+        "0x9c7809c813bcc67e288c56d5ce5e0225996bfcd2",
+        "c66106570000000000000000000000000000000000000000000000000000000000000001"
+      ],
+      [
+        "UniswapV2_token0",
+        "0x2289f64e11a3c6a3e23d5f0c705bb0bb7661278a",
+        "0dfe1681"
+      ],
+      [
+        "UniswapV2_token1",
+        "0x2289f64e11a3c6a3e23d5f0c705bb0bb7661278a",
+        "d21220a7"
+      ],
+      [
+        "UniswapV2_factory",
+        "0x2289f64e11a3c6a3e23d5f0c705bb0bb7661278a",
+        "c45a0155"
+      ],
+      [
+        "UniswapV3_token0",
+        "0x4e0f19d310c31be732bae1a53b465087fdbdeab8",
+        "0dfe1681"
+      ],
+      [
+        "UniswapV3_token1",
+        "0x4e0f19d310c31be732bae1a53b465087fdbdeab8",
+        "d21220a7"
+      ],
+      [
+        "UniswapV3_factory",
+        "0x4e0f19d310c31be732bae1a53b465087fdbdeab8",
+        "c45a0155"
+      ]
+    ],
+    "responses": [
+      [
+        "eth_call",
+        [
+          {
+            "data": "0xc66106570000000000000000000000000000000000000000000000000000000000000000",
+            "to": "0x9c7809c813bcc67e288c56d5ce5e0225996bfcd2"
+          },
+          {
+            "blockHash": "0xc0b54bd8aaf33599b5cfd9553ba47d1edc0887c9f71e09bf127599f4ce6cfb18",
+            "requireCanonical": true
+          }
+        ],
+        "0x000000000000000000000000a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+        "https://rpc.mevblocker.io"
+      ],
+      [
+        "eth_call",
+        [
+          {
+            "data": "0xc66106570000000000000000000000000000000000000000000000000000000000000001",
+            "to": "0x9c7809c813bcc67e288c56d5ce5e0225996bfcd2"
+          },
+          {
+            "blockHash": "0xc0b54bd8aaf33599b5cfd9553ba47d1edc0887c9f71e09bf127599f4ce6cfb18",
+            "requireCanonical": true
+          }
+        ],
+        "0x0000000000000000000000009d39a5de30e57443bff2a8307a4256c8797a3497",
+        "https://rpc.mevblocker.io"
+      ],
+      [
+        "eth_call",
+        [
+          {
+            "data": "0x0dfe1681",
+            "to": "0x2289f64e11a3c6a3e23d5f0c705bb0bb7661278a"
+          },
+          {
+            "blockHash": "0xc0b54bd8aaf33599b5cfd9553ba47d1edc0887c9f71e09bf127599f4ce6cfb18",
+            "requireCanonical": true
+          }
+        ],
+        "0x0000000000000000000000009d39a5de30e57443bff2a8307a4256c8797a3497",
+        "https://rpc.mevblocker.io"
+      ],
+      [
+        "eth_call",
+        [
+          {
+            "data": "0xd21220a7",
+            "to": "0x2289f64e11a3c6a3e23d5f0c705bb0bb7661278a"
+          },
+          {
+            "blockHash": "0xc0b54bd8aaf33599b5cfd9553ba47d1edc0887c9f71e09bf127599f4ce6cfb18",
+            "requireCanonical": true
+          }
+        ],
+        "0x000000000000000000000000a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+        "https://rpc.mevblocker.io"
+      ],
+      [
+        "eth_call",
+        [
+          {
+            "data": "0xc45a0155",
+            "to": "0x2289f64e11a3c6a3e23d5f0c705bb0bb7661278a"
+          },
+          {
+            "blockHash": "0xc0b54bd8aaf33599b5cfd9553ba47d1edc0887c9f71e09bf127599f4ce6cfb18",
+            "requireCanonical": true
+          }
+        ],
+        "0x0000000000000000000000005c69bee701ef814a2b6a3edd4b1652cb9cc5aa6f",
+        "https://rpc.mevblocker.io"
+      ],
+      [
+        "eth_call",
+        [
+          {
+            "data": "0x0dfe1681",
+            "to": "0x4e0f19d310c31be732bae1a53b465087fdbdeab8"
+          },
+          {
+            "blockHash": "0xc0b54bd8aaf33599b5cfd9553ba47d1edc0887c9f71e09bf127599f4ce6cfb18",
+            "requireCanonical": true
+          }
+        ],
+        "0x0000000000000000000000009d39a5de30e57443bff2a8307a4256c8797a3497",
+        "https://rpc.mevblocker.io"
+      ],
+      [
+        "eth_call",
+        [
+          {
+            "data": "0xd21220a7",
+            "to": "0x4e0f19d310c31be732bae1a53b465087fdbdeab8"
+          },
+          {
+            "blockHash": "0xc0b54bd8aaf33599b5cfd9553ba47d1edc0887c9f71e09bf127599f4ce6cfb18",
+            "requireCanonical": true
+          }
+        ],
+        "0x000000000000000000000000a0b86991c6218b36c1d19d4a2e9eb0ce3606eb48",
+        "https://rpc.mevblocker.io"
+      ],
+      [
+        "eth_call",
+        [
+          {
+            "data": "0xc45a0155",
+            "to": "0x4e0f19d310c31be732bae1a53b465087fdbdeab8"
+          },
+          {
+            "blockHash": "0xc0b54bd8aaf33599b5cfd9553ba47d1edc0887c9f71e09bf127599f4ce6cfb18",
+            "requireCanonical": true
+          }
+        ],
+        "0x0000000000000000000000001f98431c8ad98523631ae4a59f267346ea31f984",
+        "https://rpc.mevblocker.io"
+      ]
+    ]
+  }
+]

@@ -2,6 +2,7 @@
 /// @brief Сетевые режимы и повтор записи (FR-MODE-02…04/07, FR-DATA-01…03/07/08).
 
 #include "network_run.hpp"
+#include "checkpoint_journal.hpp"
 
 #include "market_history.hpp"
 #include "protocol_morpho.hpp"
@@ -26,10 +27,12 @@
 
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/prctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #ifndef DRE_MARKET_STREAM_PATH
+/// Путь к сетевому источнику для сборки без определения CMake.
 #define DRE_MARKET_STREAM_PATH "tools/market_stream.py"
 #endif
 
@@ -59,26 +62,32 @@ std::vector<std::string> split(std::string_view input, char separator) {
 
 class Process {
 public:
-    Process(const std::filesystem::path& recording, bool replay) {
+    Process(const std::filesystem::path& recording, bool replay, const std::filesystem::path& journal, int lease) {
         const std::string script = DRE_MARKET_STREAM_PATH;
         const std::string path = recording.string();
+        const auto checkpoint = journal.string() + ".source.sqlite";
+        const auto fd = std::to_string(lease);
+        const auto owner = getpid();
         int channel[2];
         if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, channel) != 0) {
             throw std::runtime_error("Не удалось открыть канал источника Ethereum");
         }
         child_ = fork();
         if (child_ == 0) {
+            if (prctl(PR_SET_PDEATHSIG, SIGTERM) < 0 || getppid() != owner) _exit(127);
             ::close(channel[0]);
             if (::dup2(channel[1], STDIN_FILENO) == -1 ||
                 ::dup2(channel[1], STDOUT_FILENO) == -1) {
                 _exit(127);
             }
             ::close(channel[1]);
-            if (path.empty()) {
-                execlp("python3", "python3", "-B", script.c_str(), nullptr);
+            if (replay) {
+                execlp("python3", "python3", "-B", script.c_str(), "--replay", path.c_str(), nullptr);
+            } else if (path.empty()) {
+                execlp("python3", "python3", "-B", script.c_str(), "--checkpoint", checkpoint.c_str(), "--lease-fd", fd.c_str(), nullptr);
             } else {
-                execlp("python3", "python3", "-B", script.c_str(),
-                       replay ? "--replay" : "--record", path.c_str(), nullptr);
+                execlp("python3", "python3", "-B", script.c_str(), "--record", path.c_str(),
+                       "--checkpoint", checkpoint.c_str(), "--lease-fd", fd.c_str(), nullptr);
             }
             _exit(127);
         }
@@ -90,7 +99,9 @@ public:
         channel_ = channel[0];
     }
 
-    ~Process() {
+    ~Process() { stop(); }
+
+    void stop() {
         if (child_ <= 0) return;
         ::shutdown(channel_, SHUT_WR);
         // При остановке между запросами источник сначала получает EOF и дописывает SHA-256.
@@ -98,6 +109,7 @@ public:
             const auto done = ::waitpid(child_, nullptr, WNOHANG);
             if (done == child_ || (done < 0 && errno == ECHILD)) {
                 ::close(channel_);
+                child_ = -1;
                 return;
             }
             ::poll(nullptr, 0, 20);
@@ -105,6 +117,7 @@ public:
         ::kill(child_, SIGTERM);
         ::close(channel_);
         while (::waitpid(child_, nullptr, 0) < 0 && errno == EINTR) {}
+        child_ = -1;
     }
 
     void finish() {
@@ -265,12 +278,16 @@ struct Snapshot {
     std::optional<MarketObservation> risk;
     std::optional<HybridOracleSnapshot> hybrid;
     std::uint64_t hybrid_discount_wad{};
+    std::string meta_component;
+    std::optional<UInt256> opening_liquidity;
 
     bool uses_twap() const {
-        return oracle_type == "pendle_pt_to_asset_twap" || oracle_type == "ojo_pt_feed";
+        return oracle_type == "pendle_pt_to_asset_twap" || oracle_type == "ojo_pt_feed" ||
+               oracle_type == "meta_pendle_twap";
     }
 
     std::string active_component() const {
+        if (!meta_component.empty()) return meta_component;
         if (!hybrid) return {};
         return hybrid->twap_price <= hybrid->linear_price ? "TWAP Pendle" : "Линейный дисконт";
     }
@@ -282,7 +299,7 @@ std::optional<MarketObservation> risk_inputs(const std::vector<std::string>& row
         return std::nullopt;
     }
     const bool twap = observation.uses_twap();
-    if (twap && !observation.price_verified) {
+    if (!observation.price_verified) {
         return std::nullopt;
     }
     const std::size_t last_required = twap ? 35 : 39;
@@ -340,6 +357,14 @@ bool verify_twap_price(const std::vector<std::string>& row, const BlockRef& head
                       UInt256(row.at(45)), row.at(46) == "1"};
     const auto twap = pendle_pt_to_asset(inputs);
     const auto scale = UInt256(row.at(47));
+    if (snapshot.oracle_type == "meta_pendle_twap") {
+        if (row.size() != 53 || (row[52] != "primary" && row[52] != "backup")) return false;
+        const bool primary_active = row[52] == "primary";
+        if (!matches_meta_twap_price(twap, scale, UInt256(row[50]), UInt256(row[51]), UInt256(row[48]),
+                                     primary_active, snapshot.oracle)) return false;
+        snapshot.meta_component = primary_active ? "Основной TWAP Pendle" : "Резервный TWAP Pendle × USDe/USD ÷ USDC/USD";
+        return true;
+    }
     if (snapshot.oracle_type != "ojo_pt_feed") return twap * scale == snapshot.oracle;
     if (row.size() != 56) return false;
     const HybridOracleSnapshot feeds{integer<std::uint64_t>(row[50]), integer<std::uint64_t>(row[51]),
@@ -379,8 +404,14 @@ Snapshot snapshot_at(const std::vector<std::string>& row, const BlockRef& header
     if (snapshot.uses_twap()) {
         snapshot.price_verified = verify_twap_price(row, header, snapshot);
     } else {
-        snapshot.price_verified = snapshot.oracle_type == "linear" ||
-                                  snapshot.oracle_type == "synthetic-linear";
+        if ((snapshot.oracle_type == "linear" || snapshot.oracle_type == "synthetic-linear") &&
+            snapshot.expiry && *snapshot.expiry >= 0 && header.timestamp >= 0 &&
+            row.at(38) != kMissing && row.at(39) != kMissing) {
+            const auto numerator = UInt256(row.size() == 52 ? row.at(50) : row.at(38));
+            const auto denominator = row.size() == 52 ? UInt256(row.at(51)) : kWad;
+            snapshot.price_verified = linear_discount_price(header.timestamp, *snapshot.expiry,
+                    UInt256(row.at(39)), numerator, denominator) == snapshot.oracle;
+        }
     }
     if (row.at(29) != kMissing) {
         snapshot.log_implied_rate = finite_number(row.at(29), "implied rate") / 1e18;
@@ -397,11 +428,12 @@ Position read_live_position(const Snapshot& snapshot) {
 
 class NetworkSource final : public EventSource {
 public:
-    NetworkSource(const RunSettings& settings, bool replay)
-        : wire_(settings.recording, replay), live_(settings.mode == "live") {
+    NetworkSource(const RunSettings& settings, bool replay, int lease)
+        : wire_(settings.recording, replay, settings.journal, lease), live_(settings.mode == "live") {
         std::vector<std::string> init{"INIT"};
         const auto provenance = wire_.request({"META"});
-        if (provenance.size() != 3 || provenance.front() != "META" ||
+        checkpoint = !replay && provenance.size() == 4 && provenance[3] == "checkpoint";
+        if ((!checkpoint && provenance.size() != 3) || provenance.front() != "META" ||
             (replay && (provenance[1] == kMissing || provenance[2] == kMissing))) {
             throw std::invalid_argument("Нет подтверждения происхождения источника");
         }
@@ -427,18 +459,29 @@ public:
                 init.push_back(url);
             }
         }
-        const auto response = wire_.request(init);
-        if ((response.size() != 41 && response.size() != 48 && response.size() != 50 && response.size() != 56) ||
+        auto response = wire_.request(init);
+        std::optional<UInt256> opening_liquidity;
+        if (response.size() > 2 && response[response.size() - 2] == "morpho-gas-22516665-v1") {
+            opening_liquidity = UInt256(response.back());
+            response.resize(response.size() - 2);
+        }
+        if ((response.size() != 41 && response.size() != 48 && response.size() != 50 &&
+             response.size() != 52 && response.size() != 53 && response.size() != 56) ||
             response[0] != "EVENT" || response[1] != "start") {
             throw std::invalid_argument("Нет начального снимка Ethereum");
         }
         start = block(response, 2);
         auto initial = snapshot_at(response, start);
+        initial.opening_liquidity = opening_liquidity;
         std::string selected_market = settings.market;
         for (char& character : selected_market) {
             if (character >= 'A' && character <= 'F') {
                 character = static_cast<char>(character - 'A' + 'a');
             }
+        }
+        if (replay && initial.market_id != selected_market) {
+            throw std::invalid_argument("Рынок " + settings.market + " не найден на блоке " +
+                                        std::to_string(start.number));
         }
         if (initial.market_id != selected_market || initial.loan_token != kUsdc) {
             throw std::invalid_argument("Входной снимок не содержит выбранный рынок Morpho PT/USDC");
@@ -457,7 +500,8 @@ public:
         if (row == std::vector<std::string>{"EOF"}) {
             return std::nullopt;
         }
-        if ((row.size() != 41 && row.size() != 48 && row.size() != 50 && row.size() != 56) || row[0] != "EVENT") {
+        if ((row.size() != 41 && row.size() != 48 && row.size() != 50 &&
+             row.size() != 52 && row.size() != 53 && row.size() != 56) || row[0] != "EVENT") {
             throw std::runtime_error("Источник не вернул событие Ethereum");
         }
         Event event;
@@ -470,6 +514,8 @@ public:
         }
         if (row[8] != kMissing) {
             event.log_index = integer<std::uint64_t>(row[8]);
+            if (row[10] != kMissing) event.log_address = row[10];
+            if (row[11] != kMissing) event.log_topic = row[11].substr(0, row[11].find(','));
         }
 
         if (event.kind == EventKind::reorg) {
@@ -485,6 +531,7 @@ public:
                                                             snapshot_at(row, event.block));
             const auto& snapshot = saved.first->second;
             event.observed_oracle_price = snapshot.oracle;
+            event.oracle_price_unverified = !snapshot.price_verified;
             event.observed_log_implied_rate_wad = optional_amount(row[29]);
             if (snapshot.risk) {
                 event.costs = snapshot.risk->costs;
@@ -525,7 +572,7 @@ public:
         return HistoricalQuote{block(response, 1), UInt256(response[5]), UInt256(response[6])};
     }
 
-    void finish() { wire_.finish(); }
+    void finish() { if (stop_requested()) wire_.stop(); else wire_.finish(); }
 
     void accept() {
         if (wire_.request({"ACCEPT"}, false) != std::vector<std::string>{"ACCEPTED"}) {
@@ -602,8 +649,7 @@ public:
             const TwapRiskInput input{trades, event.block.timestamp, *snapshot.expiry,
                                      *snapshot.twap_duration,
                                      finite_number(snapshot.lltv.str(), "LLTV") / 1e18};
-            TwapRiskConfig config;
-            config.epsilon = settings.epsilon;
+            const auto config = settings.twap_config();
             try {
                 const auto model = calibrate_twap_jumps(trades, since, event.block.timestamp);
                 if (snapshot.hybrid) {
@@ -622,6 +668,7 @@ public:
         return MarketForecast{last_forecast_->upper_ltv, last_forecast_->liquidation_probability(ltv)};
     }
 
+    bool checkpoint{};
     BlockRef start;
     std::string version;
     std::string digest;
@@ -646,7 +693,8 @@ int run_market(const RunSettings& settings, bool replay) {
     if (same_path(settings.recording, settings.journal)) {
         throw std::invalid_argument("Пути записи доставки и журнала должны различаться");
     }
-    NetworkSource source(settings, replay);
+    SourceLease lease(replay ? "" : settings.journal.string() + ".source.sqlite");
+    NetworkSource source(settings, replay, lease.fd());
     const auto& initial = *source.observation(source.start);
     if ((initial.oracle_type == "linear" || initial.oracle_type == "synthetic-linear") &&
         !settings.has_depeg) {
@@ -670,6 +718,9 @@ int run_market(const RunSettings& settings, bool replay) {
         position.borrow_shares = morpho_borrow_shares_up(position.debt, index.total_assets,
                                                         index.total_shares);
         position.debt = morpho_debt_assets(index, *position.borrow_shares);
+        if (initial.opening_liquidity && position.debt > *initial.opening_liquidity) {
+            throw std::invalid_argument("Запрошенный долг превышает доступную ликвидность рынка Morpho");
+        }
     }
 
     JournalContext context;
@@ -683,16 +734,29 @@ int run_market(const RunSettings& settings, bool replay) {
     context.dataset_version = source.version;
     context.dataset_sha256 = source.digest;
     context.opening_costs = opening_costs;
+    context.initial_morpho_liquidity = initial.opening_liquidity;
+    context.morpho_opening_gas_sample = initial.opening_liquidity.has_value();
     context.initial_position = position;
     context.initial_oracle_value_of_collateral = collateral_value(position.collateral, initial.oracle);
-    RunJournal journal(settings, context);
+    source.accept();
+    RunJournal journal(settings, context, replay || source.checkpoint);
     ConsoleOutput console(std::cout, settings);
     console.legend();
     if (initial.hybrid) {
         std::cout << "Оракул Ojo на блоке " << source.start.number << " использует "
                   << initial.active_component() << ".\n";
+        std::cout << "Факторы риска Ojo: implied rate Pendle и ставка линейного дисконта.\n";
+    } else {
+        if (!initial.meta_component.empty()) {
+            std::cout << "Источник цены MetaOracle на блоке " << source.start.number << ": "
+                      << initial.meta_component << ".\n";
+        }
+        console.morpho_risk_factor(initial.uses_twap());
+        if (!initial.uses_twap() && initial.risk) {
+            console.depeg_table(finite_number(initial.lltv.str(), "LLTV") / 1e18,
+                                initial.risk->stress_rate, initial.risk->switch_seconds);
+        }
     }
-    source.accept();
 
     std::unique_ptr<Execution> execution;
     if (settings.mode == "live") {
@@ -761,7 +825,7 @@ int run_market(const RunSettings& settings, bool replay) {
                 }
                 result.observed_risk = std::move(metrics);
                 if (result.position.open && result.status == EventStatus::paused &&
-                    observation->uses_twap()) {
+                    (observation->uses_twap() || !observation->price_verified)) {
                     if (!result.reason.empty()) {
                         result.reason += ". ";
                     }
@@ -775,9 +839,10 @@ int run_market(const RunSettings& settings, bool replay) {
                 }
             }
         }
-        journal.append(result, oracle_value);
-        console.append(result);
         source.accept();
+        const bool restored = journal.restoring();
+        journal.append(result, oracle_value);
+        if (!restored) console.append(result);
         std::cout << std::flush;
         if (!replay && settings.mode == "paper-trading" && !result.position.open) {
             break;
@@ -785,12 +850,14 @@ int run_market(const RunSettings& settings, bool replay) {
     }
     if (replay && natural_end) {
         if (const auto last=engine.finish()) {
+            const bool restored = journal.restoring();
             journal.append(*last);
-            console.append(*last);
+            if (!restored) console.append(*last);
         }
     }
-    if (!stop_requested()) source.finish();
+    source.finish();
     const auto report = journal.finish();
+    if (source.checkpoint) lease.finish();
     console.finish(report, engine.position());
     write_report(std::cout, report);
     return 0;

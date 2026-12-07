@@ -64,6 +64,11 @@ def check_carry_deficit():
         assert first["block"]["number"] == 100 and second["block"]["number"] == 101
         assert [op["kind"] for op in second["operations"]] == ["executed"]
         assert not second["position"]["open"] and second["position"]["cash_usdc"] == "1000000000"
+        print(f"Блок {first['block']['number']}: {decision['action']}, "
+              f"выход {decision['early_exit_usdc']}, удержание {decision['hold_to_maturity_usdc']} "
+              f"(минимальные единицы USDC). Блок {second['block']['number']}: "
+              f"{second['operations'][0]['kind']}, остаток {second['position']['cash_usdc']}.")
+
 
 check_carry_deficit()
 

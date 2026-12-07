@@ -1,5 +1,7 @@
-/// @file FR-POS-12, FR-POS-06. Считывает Aave и передаёт события единому исполнителю.
+/// @file
+/// @brief FR-POS-12, FR-POS-06, FR-MODE-08. Считывает Aave и восстанавливает подтверждённые события.
 #include "aave_run.hpp"
+#include "checkpoint_journal.hpp"
 #include "run_backtest.hpp"
 #include "run_journal.hpp"
 
@@ -14,12 +16,15 @@
 #include <cmath>
 #include <limits>
 #include <poll.h>
+#include <sys/prctl.h>
+#include <sys/socket.h>
 #include <sstream>
 #include <stdexcept>
 #include <sys/wait.h>
 #include <unistd.h>
 
 #ifndef DRE_AAVE_SOURCE_PATH
+/// Путь к источнику Aave для сборки без определения CMake.
 #define DRE_AAVE_SOURCE_PATH "tools/aave_source.py"
 #endif
 
@@ -45,19 +50,55 @@ UInt256 value_usdc(const AavePoint& o, const UInt256& collateral) {
 
 class AaveQuotes final : public EventSource {
 public:
+    explicit AaveQuotes(const std::map<std::uint64_t, AavePoint>& canonical) : canonical_(canonical) {}
     const AavePoint* current{};
+    std::function<QuoteResponse(const QuoteRequest&)> rpc_quote;
     std::optional<Event> next() override { return {}; }
     QuoteResponse quote(const QuoteRequest& request) override {
         if (!current || current->block != request.block || !current->trading) return {};
-        for (const auto& q : current->trading->quotes) {
-            if (q.leg != request.leg) continue;
-            if (q.amount_in == request.amount_in) return {q.amount_out, {}, false};
-            if (q.synthetic_rate)
-                return {request.amount_in * q.amount_out / q.amount_in, {}, false};
+        auto response = rpc_quote ? rpc_quote(request) : fixed_quote(*current, request);
+        if (rpc_quote && response.amount_out && response.oracle_amount_out && *response.oracle_amount_out != 0) {
+            confirmed_[request.block.hash][{request.leg, request.amount_in}] =
+                {request.block, *response.amount_out, *response.oracle_amount_out};
+        }
+        return response;
+    }
+    std::optional<HistoricalQuote> previous_quote(const QuoteRequest& request) override {
+        auto hash = request.block.parent_hash;
+        auto prior = canonical_.lower_bound(request.block.number);
+        while (prior != canonical_.begin()) {
+            const auto& row = (--prior)->second;
+            if (row.block.hash != hash) break;
+            if (rpc_quote) {
+                const auto block = confirmed_.find(hash);
+                if (block != confirmed_.end()) {
+                    const auto quote = block->second.find({request.leg, request.amount_in});
+                    if (quote != block->second.end()) return quote->second;
+                }
+            } else {
+                auto quote = fixed_quote(row, request);
+                if (quote.amount_out && quote.oracle_amount_out)
+                    return HistoricalQuote{row.block, *quote.amount_out, *quote.oracle_amount_out};
+            }
+            hash = row.block.parent_hash;
         }
         return {};
     }
-    std::optional<HistoricalQuote> previous_quote(const QuoteRequest&) override { return {}; }
+private:
+    const std::map<std::uint64_t, AavePoint>& canonical_;
+    std::map<std::string, std::map<std::pair<ExchangeLeg, UInt256>, HistoricalQuote>> confirmed_;
+    static QuoteResponse fixed_quote(const AavePoint& row, const QuoteRequest& request) {
+        if (!row.trading) return {};
+        const AaveQuote* rate{};
+        for (const auto& q : row.trading->quotes) {
+            if (q.leg != request.leg) continue;
+            if (q.synthetic_rate) rate = &q;
+            else if (q.amount_in == request.amount_in)
+                return {q.pool_missing ? std::nullopt : std::optional{q.amount_out}, q.oracle_amount_out, q.pool_missing};
+        }
+        if (rate) return {request.amount_in * rate->amount_out / rate->amount_in, {}, false};
+        return {};
+    }
 };
 
 // Величины до ликвидации, в базовых единицах Aave (USD, 8 знаков).
@@ -113,20 +154,30 @@ void apply_liquidation(Event& event, const AavePoint& o) {
 
 class Reader {
 public:
-    explicit Reader(const RunSettings& s) {
+    Reader(const RunSettings& s, int lease) {
         int fd[2];
-        if (pipe2(fd, O_CLOEXEC) != 0) throw std::runtime_error("Не удалось создать канал Aave");
+        if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fd) != 0) throw std::runtime_error("Не удалось создать канал Aave");
         const std::string pt = s.market.substr(8);
         const bool replay = !s.recording.empty();
         const auto source = replay ? s.recording.string() : (s.mode == "backtest" ? s.dataset.string() : s.rpc);
+        const auto checkpoint = s.journal.string() + ".source.sqlite";
+        const auto lease_fd = std::to_string(lease);
+        const auto owner = getpid();
         pid_ = fork();
         if (pid_ == 0) {
+            if (prctl(PR_SET_PDEATHSIG, SIGTERM) < 0 || getppid() != owner) _exit(127);
             close(fd[0]);
-            if (dup2(fd[1], STDOUT_FILENO) < 0) _exit(127);
+            if (dup2(fd[1], STDIN_FILENO) < 0 || dup2(fd[1], STDOUT_FILENO) < 0) _exit(127);
             close(fd[1]);
-            execlp("python3", "python3", "-B", DRE_AAVE_SOURCE_PATH, s.mode.c_str(), pt.c_str(),
-                   source.c_str(), s.account.c_str(), replay ? "--replay" : static_cast<const char*>(nullptr),
-                   static_cast<char*>(nullptr));
+            if (lease >= 0) {
+                execlp("python3", "python3", "-B", DRE_AAVE_SOURCE_PATH, s.mode.c_str(), pt.c_str(),
+                       source.c_str(), s.account.c_str(), "--checkpoint", checkpoint.c_str(),
+                       "--lease-fd", lease_fd.c_str(), static_cast<char*>(nullptr));
+            } else {
+                execlp("python3", "python3", "-B", DRE_AAVE_SOURCE_PATH, s.mode.c_str(), pt.c_str(),
+                       source.c_str(), s.account.c_str(), replay ? "--replay" : static_cast<const char*>(nullptr),
+                       static_cast<char*>(nullptr));
+            }
             _exit(127);
         }
         close(fd[1]);
@@ -144,6 +195,39 @@ public:
             kill(pid_, SIGTERM);
             while (waitpid(pid_, nullptr, 0) < 0 && errno == EINTR) {}
         }
+    }
+
+    void send_request(const std::string& message) {
+        std::size_t sent = 0;
+        while (sent < message.size()) {
+            const auto count = send(fd_, message.data()+sent, message.size()-sent, MSG_NOSIGNAL);
+            if (count < 0 && errno == EINTR) continue;
+            if (count <= 0) throw std::runtime_error("Не удалось передать запрос к источнику Aave");
+            sent += static_cast<std::size_t>(count);
+        }
+    }
+
+    QuoteResponse quote(const QuoteRequest& q) {
+        send_request("QUOTE\t" + q.block.hash + "\t" + std::to_string(static_cast<int>(q.leg)) +
+                     "\t" + q.amount_in.str() + "\n");
+        const auto reply = line();
+        if (!reply || *reply == "QUOTE\t-") return {};
+        std::istringstream in(*reply);
+        std::string type, out, fee, slip, oracle, missing, extra;
+        if (!(in >> type >> out >> fee >> slip) || type != "QUOTE")
+            throw std::runtime_error("Не удалось прочитать котировку Aave");
+        QuoteResponse result;
+        if (out != "-") result.amount_out = UInt256(out);
+        if (in >> oracle) {
+            if (!(in >> missing) || (missing != "0" && missing != "1") || in >> extra)
+                throw std::runtime_error("Не удалось прочитать источник оценки Aave");
+            result.pool_missing = missing == "1";
+            if (oracle != "-") result.oracle_amount_out = UInt256(oracle);
+            if (result.pool_missing && result.amount_out) throw std::runtime_error("Противоречивая котировка Aave");
+        }
+        result.included_costs.protocol_fee = UInt256(fee);
+        result.included_costs.slippage = UInt256(slip);
+        return result;
     }
 
     std::optional<std::string> line() {
@@ -217,10 +301,12 @@ AavePoint point(const std::string& line) {
         auto& market = trading.market;
         trading.borrow_index = UInt256(index);
         trading.supply_index = read_amount(in);
-        if (!(in >> market.borrow_apr >> market.pt_yield) || !std::isfinite(market.borrow_apr) ||
-            !std::isfinite(market.pt_yield) || market.borrow_apr < 0 ||
+        std::string pt_yield;
+        if (!(in >> market.borrow_apr >> pt_yield) || !std::isfinite(market.borrow_apr) || market.borrow_apr < 0 ||
             trading.supply_index == 0 || trading.borrow_index == 0)
             throw std::invalid_argument("Недопустимый индекс или ставка резерва Aave");
+        trading.has_pt_yield = pt_yield != "-";
+        if (trading.has_pt_yield) market.pt_yield = finite_number(pt_yield, "доходность PT");
         market.debt_rate = market.borrow_apr / (365.0 * 86400);
         market.rebalance_cost = read_amount(in); market.costs.protocol_fee = read_amount(in);
         market.costs.gas = read_amount(in); market.costs.slippage = read_amount(in);
@@ -229,17 +315,50 @@ AavePoint point(const std::string& line) {
         market.oracle = kPriceScale * out.pt_price * out.debt_unit / (out.pt_unit * out.usdc_price);
         market.lltv_wad = out.lt_bps * kWad / 10000;
         unsigned count{};
+        in >> std::ws;
+        if (in.peek() == 'L') {
+            std::string tag;
+            unsigned limit{};
+            if (!(in >> tag >> limit) || tag != "LTV" || limit > 10000)
+                throw std::invalid_argument("Некорректный предел открытия Aave");
+            trading.opening_ltv_bps = limit;
+        }
         if (!(in >> count) || count > 1024) throw std::invalid_argument("Число котировок Aave вне диапазона");
         for (unsigned i = 0; i < count; ++i) {
             unsigned leg{}, synthetic{};
-            if (!(in >> leg >> synthetic) || leg > 4 || synthetic > 1)
+            if (!(in >> leg >> synthetic) || leg > 4 || synthetic > 3)
                 throw std::invalid_argument("Неверное направление обмена Aave");
             auto amount_in = read_amount(in), amount_out = read_amount(in);
             if (amount_in == 0) throw std::invalid_argument("Нулевой вход котировки Aave");
-            trading.quotes.push_back({static_cast<ExchangeLeg>(leg), amount_in, amount_out, synthetic != 0});
+            AaveQuote quote{static_cast<ExchangeLeg>(leg), amount_in, amount_out, synthetic == 1};
+            if (synthetic >= 2) {
+                quote.pool_missing = synthetic == 3;
+                std::string oracle;
+                if (!(in >> oracle) || (quote.pool_missing && amount_out != 0))
+                    throw std::invalid_argument("Противоречивая оценка пула Aave");
+                if (oracle != "-") quote.oracle_amount_out = UInt256(oracle);
+            }
+            trading.quotes.push_back(std::move(quote));
         }
     }
-    if (in >> extra) throw std::invalid_argument("Лишнее поле записи Aave");
+    if (in >> extra) {
+        if (extra == "STALE_FEED") {
+            out.stale_oracle_feed = true;
+            if (!(in >> extra)) return out;
+        }
+        std::uint64_t count{};
+        if (extra != "LOGS" || !(in >> count) || count > 65535)
+            throw std::invalid_argument("Неверный список логов Aave");
+        for (std::uint64_t i = 0; i < count; ++i) {
+            AaveLog log;
+            if (!(in >> log.index >> log.address >> log.topic) || log.address.size() != 42 ||
+                (log.topic != "-" && log.topic.size() != 66))
+                throw std::invalid_argument("Неполный лог Aave");
+            if (log.topic == "-") log.topic.clear();
+            out.logs.push_back(std::move(log));
+        }
+        if (in >> extra) throw std::invalid_argument("Лишнее поле записи Aave");
+    }
     return out;
 }
 
@@ -248,13 +367,17 @@ AavePoint point(const std::string& line) {
 bool is_aave_market(const std::string& market) { return market.starts_with("aave-v3:"); }
 
 int run_aave_points(const RunSettings& s, const std::string& version, const std::string& digest,
-                    const std::function<std::optional<AavePoint>()>& next, const std::string& provenance) {
+                    const std::function<std::optional<AavePoint>()>& next, const std::string& provenance,
+                    const std::function<QuoteResponse(const QuoteRequest&)>& rpc_quote) {
     auto observation = next();
     if (!observation) {
         if (stop_requested()) return 0;
         throw std::invalid_argument("Нет начального состояния позиции Aave");
     }
-    AaveQuotes quotes;
+    std::map<std::uint64_t, AavePoint> canonical;
+    AaveQuotes quotes(canonical);
+    quotes.rpc_quote = rpc_quote;
+    Costs opening_costs;
     std::unique_ptr<Execution> execution;
     if (s.mode == "live") execution = std::make_unique<RecommendationExecution>("Aave v3");
     else execution = std::make_unique<SimulatedExecution>();
@@ -267,14 +390,26 @@ int run_aave_points(const RunSettings& s, const std::string& version, const std:
             throw std::invalid_argument("Открытие Aave: отсутствует будущий срок погашения PT");
         if (!observation->trading || !observation->upper_wad)
             throw std::invalid_argument("Открытие Aave: нужны индексы, граница риска, котировки и расходы на этом блоке");
-        initial = open_position(quotes, observation->block, observation->trading->market, s);
+        const auto limit = observation->trading->opening_ltv_bps;
+        if (limit && (*limit == 0 || s.target > *limit / 10000.0))
+            throw std::invalid_argument("Целевой LTV превышает доступный предел открытия резерва Aave");
+        initial = open_position(quotes, observation->block, observation->trading->market, s, &opening_costs);
+        if (limit && initial.debt * 10000 > value_usdc(*observation, initial.collateral) * *limit)
+            throw std::invalid_argument("Котировка открытия превышает доступный LTV Aave");
     }
     EventEngine engine(quotes, *execution, [&](const Position& p, const Event& e, const std::optional<ExitQuote>& q) {
+        if (e.kind == EventKind::log) return std::optional<RiskAssessment>{};
         const auto& o = *quotes.current;
-        if (!o.trading || !o.upper_wad || o.maturity == 0)
+        if (!o.trading || !o.trading->has_pt_yield || !o.upper_wad || o.maturity == 0)
             return std::optional<RiskAssessment>{};
         const double upper = finite_number(o.upper_wad->str(), "граница Aave") / 1e18;
-        return market_risk(quotes, o.trading->market, o.maturity, s, p, e, q, {}, upper);
+        auto risk = market_risk(quotes, o.trading->market, o.maturity, s, p, e, q, {}, upper);
+        const auto limit = o.trading->opening_ltv_bps;
+        if (risk && risk->increase_debt && limit && std::min(s.target, upper) > *limit / 10000.0) {
+            risk->increase_debt.reset();
+            risk->increase_limit_bps = limit;
+        }
+        return risk;
     }, initial);
     JournalContext context;
     context.start_block = observation->block;
@@ -282,15 +417,15 @@ int run_aave_points(const RunSettings& s, const std::string& version, const std:
     context.dataset_sha256 = digest == "-" ? "" : digest;
     context.provenance = digest == "-" ? "ethereum_rpc" : provenance;
     if (provenance == "synthetic_aave") context.network = "synthetic";
-    if (!live) context.opening_costs = observation->trading->market.costs;
+    if (!live) context.opening_costs = opening_costs;
     context.initial_oracle_value_of_collateral = value_usdc(*observation, initial.collateral);
     context.initial_position = initial;
-    RunJournal journal(s, context);
+    RunJournal journal(s, context, true);
     ConsoleOutput console(std::cout, s);
     console.legend();
+    if (observation->rate_wad) std::cout << "Фактор риска: изменение ставки дисконта Aave.\n";
     std::uint64_t sequence = 0;
     std::optional<AavePoint> previous;
-    std::map<std::uint64_t, AavePoint> canonical;
     // Между сделками обе суммы считаются от одного исходного индекса без накопления округлений.
     struct AccrualBase { Position balances; UInt256 debt_index, supply_index; };
     AccrualBase base{initial, 1, 1};
@@ -299,8 +434,9 @@ int run_aave_points(const RunSettings& s, const std::string& version, const std:
     while (observation && !stop_requested()) {
         auto& o = *observation;
         Event event;
-        event.kind = o.kind; event.block = o.block; event.sequence = ++sequence;
+        event.kind = o.kind; event.block = o.block;
         if (o.kind != EventKind::end_block) {
+            event.sequence = ++sequence;
             auto saved = canonical.find(o.block.number);
             if (saved == canonical.end() || saved->second.block.hash != o.block.hash)
                 throw std::invalid_argument("Неизвестный опорный блок сообщения транспорта Aave");
@@ -319,12 +455,31 @@ int run_aave_points(const RunSettings& s, const std::string& version, const std:
                 event.issue = DataIssue::disconnected;
             }
             auto control = engine.process(event);
-            console.append(control);
+            const bool restored = journal.restoring();
             journal.append(control, value_usdc(saved->second, control.position.collateral));
+            if (!restored) console.append(control);
             observation = next();
             continue;
         }
+        if (o.stale_oracle_feed) event.issue = DataIssue::stale_oracle_feed;
         quotes.current = &o;
+        // Виртуальная позиция открыта по состоянию конца стартового блока.
+        // Его логи предшествуют открытию. Первый расчёт использует сам end_block.
+        if (!live && o.block.hash == context.start_block.hash) o.logs.clear();
+        for (const auto& log : o.logs) {
+            Event entry;
+            entry.kind = EventKind::log;
+            entry.sequence = ++sequence;
+            entry.block = o.block;
+            entry.log_index = log.index;
+            entry.log_address = log.address;
+            entry.log_topic = log.topic;
+            const auto result = engine.process(entry);
+            const bool restored = journal.restoring();
+            journal.append(result);
+            if (!restored) console.append(result);
+        }
+        event.sequence = ++sequence;
         if (o.trading) event.costs = o.trading->market.costs;
         if (live) event.observed_position = Position{o.collateral, o.debt, 0, o.collateral != 0 || o.debt != 0};
         else if (engine.position().open) {
@@ -344,6 +499,11 @@ int run_aave_points(const RunSettings& s, const std::string& version, const std:
         auto result = engine.process(event);
         std::vector<std::string> protocol_warnings;
         const auto warn = [&](std::string message) { protocol_warnings.push_back(std::move(message)); };
+        if (live && result.position.open && !o.trading && (!previous || previous->trading)) {
+            const auto reason = o.maturity > 0 && o.maturity <= o.block.timestamp
+                ? "срок обращения PT уже завершился" : "отсутствуют проверенные данные исполнения рынка";
+            warn("Рекомендация для " + s.market + " недоступна: " + reason);
+        }
         if (previous && (previous->implementation != o.implementation || previous->revision != o.revision))
             warn("Блок " + std::to_string(o.block.number) + ": реализация Aave " + previous->implementation +
                  " (ревизия " + std::to_string(previous->revision) + ") → " + o.implementation +
@@ -358,7 +518,7 @@ int run_aave_points(const RunSettings& s, const std::string& version, const std:
         }
         if (o.discount_updates || (previous && o.rate_wad && previous->rate_wad && previous->rate_wad != o.rate_wad))
             warn("Блок " + std::to_string(o.block.number) + ": изменена ставка дисконта Aave, граница пересчитана");
-        if (!live && result.position.open) virtual_health(o, result.position);
+        if (!live) virtual_health(o, result.position);
         ObservedRisk risk;
         const double infinity = std::numeric_limits<double>::infinity();
         risk.ltv = o.debt_base == 0 ? 0.0 : o.collateral_base == 0 ? infinity :
@@ -372,16 +532,18 @@ int run_aave_points(const RunSettings& s, const std::string& version, const std:
         else if (o.collateral_base == 0) metrics += " LTV=inf";
         else metrics += " LTV=" + o.debt_base.str() + "/" + o.collateral_base.str();
         if (o.upper_wad) metrics += " L_U_wad=" + o.upper_wad->str();
-        console.append(result);
+        const bool restored = journal.restoring();
+        if (!restored) console.append(result);
         for (const auto& message : protocol_warnings) {
-            std::cout << '[' << event.block.timestamp << "] Предупреждение на блоке " << event.block.number
-                      << ". " << message << ". " << metrics << '\n';
+            if (!restored) {
+                std::cout << '[' << event.block.timestamp << "] Предупреждение на блоке " << event.block.number
+                          << ". " << message << ". " << metrics << '\n';
+            }
             if (!result.reason.empty()) result.reason += ". ";
             result.reason += message;
         }
         if (!result.reason.empty()) result.reason += ". ";
         result.reason += metrics;
-        std::cout << metrics << '\n';
         journal.append(result, value_usdc(o, result.position.collateral));
         if (!live) {
             if (std::any_of(result.operations.begin(), result.operations.end(), [](const auto& op) {
@@ -396,8 +558,9 @@ int run_aave_points(const RunSettings& s, const std::string& version, const std:
         observation = next();
     }
     if (auto tail = engine.finish()) {
+        const bool restored = journal.restoring();
         journal.append(*tail);
-        console.append(*tail);
+        if (!restored) console.append(*tail);
     }
     const auto report = journal.finish();
     console.finish(report, engine.position());
@@ -405,8 +568,8 @@ int run_aave_points(const RunSettings& s, const std::string& version, const std:
     return 0;
 }
 
-int run_aave(const RunSettings& s) {
-    Reader reader(s);
+namespace {
+int read_aave(const RunSettings& s, Reader& reader, bool external) {
     auto line = reader.line();
     std::string marker, version, digest, provenance, extra;
     if (!line && stop_requested()) return 0;
@@ -415,11 +578,31 @@ int run_aave(const RunSettings& s) {
     if (!(header >> marker >> version >> digest) || marker != "META" ||
         ((header >> provenance) && (header >> extra)))
         throw std::invalid_argument("Неверный заголовок источника Aave");
+    bool first = true;
+    std::function<QuoteResponse(const QuoteRequest&)> quote;
+    const bool request_quotes = external || (s.mode == "backtest" && provenance == "fixed_aave_rpc");
+    if (request_quotes) quote = [&](const QuoteRequest& q) { return reader.quote(q); };
     return run_aave_points(s, version, digest, [&]() -> std::optional<AavePoint> {
+        if (request_quotes && !first) reader.send_request("NEXT\n");
+        first = false;
         auto row = reader.line();
         if (!row) return {};
         return point(*row);
-    }, provenance.empty() ? "fixed_aave_snapshot" : provenance);
+    }, provenance.empty() ? "fixed_aave_snapshot" : provenance, quote);
+}
+}  // namespace
+
+int run_aave(const RunSettings& s) {
+    const bool external = s.mode != "backtest" && s.recording.empty();
+    SourceLease lease(external ? s.journal.string() + ".source.sqlite" : "");
+    int status{};
+    {
+        Reader reader(s, lease.fd());
+        status = read_aave(s, reader, external);
+    }
+    if (external && status == 0 && !std::filesystem::exists(s.journal.string() + ".checkpoint.sqlite"))
+        lease.finish();
+    return status;
 }
 
 }  // namespace defi_risk

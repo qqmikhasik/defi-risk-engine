@@ -2,9 +2,11 @@
 /// @brief Журнал, консоль и отчёт (FR-OUT-01…04, FR-MODE-06, НФТ-02).
 
 #include "run_journal.hpp"
+#include "checkpoint_journal.hpp"
 
 #include "run_settings.hpp"
 #include "risk_model.hpp"
+#include "risk_corridor.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -21,11 +23,13 @@
 #include <zlib.h>
 #else
 // Штатный ABI потоковой записи zlib, когда установлен только libz.so.1.
+/// @cond INTERNAL
 struct gzFile_s;
 using gzFile = gzFile_s*;
 extern "C" gzFile gzopen(const char*, const char*);
 extern "C" int gzwrite(gzFile, const void*, unsigned int);
 extern "C" int gzclose(gzFile);
+/// @endcond
 #endif
 
 namespace defi_risk {
@@ -332,7 +336,7 @@ std::string encode_header(const RunSettings& settings, const JournalContext& con
     effective.add("interval_minutes", std::to_string(settings.interval_minutes));
 
     if (context.calibration_days) {
-        const TwapRiskConfig model;
+        const auto model = settings.twap_config();
         effective.add("twap_horizon_seconds", std::to_string(model.horizon_seconds));
         effective.add("twap_paths", std::to_string(model.paths));
         effective.add("twap_seed", std::to_string(model.seed));
@@ -355,6 +359,22 @@ std::string encode_header(const RunSettings& settings, const JournalContext& con
     header.add("initial_oracle_collateral_usdc",
                optional_amount(context.initial_oracle_value_of_collateral));
     header.add("opening_costs", encode_costs(context.opening_costs));
+    if (context.initial_morpho_liquidity) {
+        header.add("available_borrow_usdc", amount(*context.initial_morpho_liquidity));
+    }
+    if (context.morpho_opening_gas_sample) {
+        header.add("opening_gas_basis", json_string("Бюджет газа взят из квитанции открытия "
+                   "PT-sUSDe-31JUL2025 (990824 gas, блок 22516665, tx "
+                   "0x2c8dacd99129738f820f25fc41fcc5ca20cc5b927d73e1798723bbad6c5fe097). "
+                   "На этом блоке используется цена газа сделки, на остальных блоках "
+                   "верхняя медиана цен газа исполненных транзакций. Стоимость переводится в USDC "
+                   "по курсам Chainlink ETH/USD и USDC/USD того же блока с округлением вверх "
+                   "до минимальной единицы USDC."));
+        header.add("rebalance_cost_basis", json_string("Прогноз K_reb для нижней границы LTV "
+                   "равен стоимости этого бюджета газа на блоке решения. При удержании позиции "
+                   "расходы не списываются. Комиссии и проскальзывание виртуального обмена "
+                   "определяются по котировкам на объём операции и входят в сумму обмена."));
+    }
     header.add("token_amounts", "\"minimal_units\"");
     return std::move(header).finish();
 }
@@ -374,6 +394,51 @@ std::string encode_observed_risk(const std::optional<ObservedRisk>& risk) {
     return std::move(json).finish();
 }
 
+std::string encode_risk_basis(const EventResult& result) {
+    auto basis = result.last_decision_basis;
+    std::string source, limits;
+    if (result.decision) {
+        basis.emplace(result.event, *result.decision);
+        source = "decision";
+    } else if (basis) {
+        source = "last_confirmed_decision";
+        limits = "Оценка относится к указанному ранее решению. Исполнение по ней на текущем событии недоступно.";
+    }
+
+    JsonObject json;
+    if (basis) {
+        json.add("block", encode_block(basis->block));
+        json.add("log_index", basis->log_index ? std::to_string(*basis->log_index) : "null");
+        json.add("action", json_string(english_action(basis->action)));
+        json.add("ltv", decimal(basis->ltv));
+        json.add("lower_ltv", decimal(basis->lower));
+        json.add("upper_ltv", decimal(basis->upper));
+        json.add("liquidation_probability", basis->probability ? decimal(*basis->probability) : "null");
+        json.add("estimated_costs", encode_costs(basis->costs));
+        if (!basis->probability) {
+            if (!limits.empty()) limits += " ";
+            limits += "Вероятностный прогноз для этой оценки отсутствует.";
+        }
+    } else {
+        const auto& observed = result.observed_risk;
+        source = observed ? "protocol_observation" : "unavailable";
+        json.add("block", observed ? encode_block(result.event.block) : "null");
+        json.add("log_index", "null");
+        json.add("action", "null");
+        json.add("ltv", observed ? decimal(observed->ltv) : "null");
+        json.add("lower_ltv", "null");
+        json.add("upper_ltv", observed && observed->upper_ltv ? decimal(*observed->upper_ltv) : "null");
+        json.add("liquidation_probability", observed && observed->liquidation_probability ?
+                 decimal(*observed->liquidation_probability) : "null");
+        json.add("estimated_costs", "null");
+        limits = observed ? "Доступны показатели наблюдаемого протокола. Полного расчёта действия на принятой ветви ещё нет."
+                          : "На принятой ветви ещё нет достоверной оценки риска и стоимости действия.";
+    }
+    json.add("source", json_string(source));
+    json.add("limits", json_string(limits));
+    return std::move(json).finish();
+}
+
 std::string encode_record(const EventResult& result, const std::optional<UInt256>& value) {
     const Event& event = result.event;
     JsonObject json;
@@ -385,6 +450,10 @@ std::string encode_record(const EventResult& result, const std::optional<UInt256
     json.add("observed_oracle_price", optional_amount(event.observed_oracle_price));
     json.add("observed_log_implied_rate_wad", optional_amount(event.observed_log_implied_rate_wad));
     json.add("log_index", event.log_index ? std::to_string(*event.log_index) : "null");
+    if (event.log_index) {
+        json.add("log_address", event.log_address.empty() ? "null" : json_string(event.log_address));
+        json.add("log_topic", event.log_topic.empty() ? "null" : json_string(event.log_topic));
+    }
     json.add("issue", json_string(issue_name(event.issue)));
     json.add("common_ancestor", event.common_ancestor.empty() ? "null" :
                                 json_string(event.common_ancestor));
@@ -392,6 +461,8 @@ std::string encode_record(const EventResult& result, const std::optional<UInt256
     json.add("oracle_collateral_usdc", optional_amount(value));
     json.add("cumulative_costs", encode_costs(result.cumulative_costs));
     json.add("decision", encode_decision(result.decision));
+    if (result.decision || !result.reason.empty() || (result.observed_risk && !result.observed_risk->warning.empty()))
+        json.add("risk_basis", encode_risk_basis(result));
     json.add("observed_risk", encode_observed_risk(result.observed_risk));
     json.add("exit_quote", encode_quote(result.exit_quote));
     json.add("unavailable_leg", result.unavailable_leg ?
@@ -532,17 +603,20 @@ void print_values(std::ostream& output, const Decision& decision) {
 
 }  // namespace
 
+/// @cond INTERNAL
 struct RunJournal::Impl {
-    Impl(const RunSettings& settings, const JournalContext& context)
-        : file(gzopen(settings.journal.string().c_str(), "wb")),
+    Impl(const RunSettings& settings, const JournalContext& context, bool resumable)
+        : file(resumable ? nullptr : gzopen(settings.journal.string().c_str(), "wb")),
           capital(std::stold(settings.capital.str())), start(context.start_block.timestamp),
           opening_costs(context.opening_costs),
           initial_equity(equity(context.initial_position,
                                 context.initial_oracle_value_of_collateral)) {
-        if (!file) {
-            throw std::runtime_error("Не удалось открыть журнал gzip для записи");
+        const auto header = encode_header(settings, context);
+        if (resumable) checkpoint = std::make_unique<CheckpointJournal>(settings.journal, header);
+        else {
+            if (!file) throw std::runtime_error("Не удалось открыть журнал gzip для записи");
+            write_line(file.get(), header);
         }
-        write_line(file.get(), encode_header(settings, context));
     }
 
     RunReport report() const {
@@ -594,6 +668,7 @@ struct RunJournal::Impl {
     }
 
     std::unique_ptr<gzFile_s, GzipCloser> file;
+    std::unique_ptr<CheckpointJournal> checkpoint;
     long double capital;
     std::int64_t start;
     Costs opening_costs;
@@ -602,28 +677,36 @@ struct RunJournal::Impl {
     std::set<std::uint64_t> invalidated;
     std::optional<RunReport> completed_report;
 };
+/// @endcond
+RunJournal::RunJournal(const RunSettings& settings, const JournalContext& context, bool resumable)
+    : impl_(std::make_unique<Impl>(settings, context, resumable)) {}
 
-RunJournal::RunJournal(const RunSettings& settings, const JournalContext& context)
-    : impl_(std::make_unique<Impl>(settings, context)) {}
+bool RunJournal::restoring() const {
+    return impl_->checkpoint && impl_->checkpoint->restoring();
+}
 
 RunJournal::~RunJournal() = default;
 
 void RunJournal::append(const EventResult& result, const std::optional<UInt256>& value) {
-    if (!impl_->file) {
+    if (impl_->completed_report || (!impl_->file && !impl_->checkpoint)) {
         throw std::invalid_argument("Журнал уже закрыт");
     }
     auto row = make_report_row(result, value);
-    write_line(impl_->file.get(), encode_record(result, value));
+    const auto line = encode_record(result, value);
+    if (impl_->checkpoint) impl_->checkpoint->append(line);
+    else write_line(impl_->file.get(), line);
     impl_->invalidated.insert(result.invalidated.begin(), result.invalidated.end());
     impl_->rows.push_back(std::move(row));
 }
 
 RunReport RunJournal::finish() {
     if (!impl_->completed_report) {
-        if (!impl_->file || gzclose(impl_->file.release()) != 0) {
+        const auto report = impl_->report();
+        if (impl_->checkpoint) impl_->checkpoint->finish();
+        else if (!impl_->file || gzclose(impl_->file.release()) != 0) {
             throw std::runtime_error("Не удалось завершить запись журнала gzip");
         }
-        impl_->completed_report = impl_->report();
+        impl_->completed_report = report;
     }
     return *impl_->completed_report;
 }
@@ -683,6 +766,18 @@ void ConsoleOutput::legend() const {
                 << "debt_base обозначает стоимость долга по оракулу Aave в тех же единицах.\n"
                 << "L_U_wad выражает верхнюю границу LTV после изменения ставки дисконта в масштабе 10¹⁸.\n"
                 << "Ревизия пула обозначает версию действующей реализации Aave.\n";
+    }
+}
+
+void ConsoleOutput::morpho_risk_factor(bool uses_twap) const {
+    output_ << (uses_twap ? "Фактор риска: implied rate Pendle.\n" : "Фактор риска: рост долга и depeg.\n");
+}
+
+void ConsoleOutput::depeg_table(double liquidation_threshold, double stress_rate, double switch_seconds) const {
+    const double growth = borrow_growth(stress_rate, switch_seconds);
+    output_ << "Верхняя граница LTV по сценарию:\n";
+    for (double depeg : {.01, .02, .05, .10}) {
+        output_ << "depeg=" << depeg << " L_U=" << linear_upper_ltv(liquidation_threshold, depeg, growth) << '\n';
     }
 }
 

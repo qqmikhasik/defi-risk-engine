@@ -52,7 +52,21 @@ def check(binary, root):
 
         journal = replay()
         header, *events = [json.loads(line) for line in journal.splitlines()]
-        assert header["network"] == "ethereum" and header["dataset_version"] == "historical-morpho-v1"
+        for row in events:
+            if row["decision"]:
+                decision = row["decision"]
+                basis = row["risk_basis"]
+                assert decision["reason"] and basis["source"] == "decision"
+                assert basis["block"] == row["block"] and basis["action"] == decision["action"]
+                for key in ("ltv", "lower_ltv", "upper_ltv", "liquidation_probability"):
+                    assert isinstance(basis[key], (int, float)) and basis[key] == decision[key], (key, basis)
+                assert basis["estimated_costs"] == decision["estimated_costs"]
+                assert all(int(amount) >= 0 for amount in basis["estimated_costs"].values())
+            elif row["reason"]:
+                assert row["risk_basis"]["limits"]
+        manifest = dict(line.split("=", 1) for line in (dest / "historical-morpho-v1.manifest").read_text().splitlines())
+        assert header["network"] == "ethereum" and header["dataset_version"] == manifest["version"]
+        assert header["dataset_sha256"] == manifest["sha256"]
         assert header["settings"]["twap_horizon_seconds"] == 10800
         assert header["settings"]["twap_paths"] == 200000 and header["settings"]["twap_seed"] == 0
         assert header["settings"]["calibration_days"] == 14
@@ -75,6 +89,36 @@ def check(binary, root):
             assert event["decision"]["health_factor"] is not None
         assert int(events[-1]["position"]["debt_usdc"]) > int(events[0]["position"]["debt_usdc"])
         assert replay() == journal
+
+        config = dest / "defaults.conf"
+        config.write_text(f"mode=backtest\nmarket={snapshots[0]['market_id']}\ncapital=1000\n"
+                          "dataset=historical-morpho-v1.manifest\n", encoding="utf-8")
+        proc = subprocess.run([str(binary), "--config", str(config)], cwd=dest,
+                              capture_output=True, text=True, timeout=30)
+        assert proc.returncode == 0, proc.stderr
+        with gzip.open(dest / "decisions.jsonl.gz", "rt", encoding="utf-8") as log:
+            defaults = json.loads(next(log))["settings"]
+        assert defaults == {**header["settings"], "target_ltv": .8}
+        assert defaults["epsilon"] == .0001 and defaults["depeg"] is None and defaults["interval_minutes"] == 10
+
+        required = config.read_text(encoding="utf-8")
+        def upper_limits(horizon, paths, seed):
+            config.write_text(required + f"twap_horizon_seconds={horizon}\ntwap_paths={paths}\ntwap_seed={seed}\n",
+                              encoding="utf-8")
+            subprocess.run([str(binary), "--config", str(config)], cwd=dest,
+                           capture_output=True, text=True, timeout=30, check=True)
+            with gzip.open(dest / "decisions.jsonl.gz", "rt", encoding="utf-8") as log:
+                run, *events = map(json.loads, log)
+            settings = run["settings"]
+            assert (settings["twap_horizon_seconds"], settings["twap_paths"], settings["twap_seed"]) == (
+                horizon, paths, seed)
+            return [event["decision"]["upper_ltv"] for event in events if event["decision"]]
+
+        reference = upper_limits(10800, 127, 5)
+        assert reference and upper_limits(10800, 127, 5) == reference
+        assert upper_limits(1800, 127, 5) != reference
+        assert upper_limits(10800, 11, 5) != reference
+        assert upper_limits(10800, 127, 7) != reference
 
 
 if __name__ == "__main__":

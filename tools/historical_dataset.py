@@ -11,7 +11,9 @@ from risk_model_prepare_full import (
     insert_block, json_rows, rates,
 )
 
-VERSION = "historical-morpho-v1"
+# Имена файлов сохраняют совместимость с конфигурациями, выпущенными для первого примера.
+FILE_STEM = "historical-morpho-v1"
+VERSION = "historical-morpho-v2"
 BLOCKS = range(22720446, 22720456)
 BORROW_SCHEMA = """
 CREATE TABLE morpho_borrow_state(
@@ -19,6 +21,12 @@ CREATE TABLE morpho_borrow_state(
     total_borrow_assets TEXT NOT NULL, total_borrow_shares TEXT NOT NULL,
     borrow_rate_wad TEXT NOT NULL, last_update INTEGER NOT NULL);
 """
+
+
+def dataset_identity(database, base_version):
+    # Дайджест считается после закрытия SQLite. В манифесте он входит в полное имя версии.
+    digest = hashlib.sha256(database.read_bytes()).hexdigest()
+    return f"{base_version}-{digest}", digest
 
 
 def build(destination):
@@ -39,13 +47,13 @@ def build(destination):
     warmup = historical[anchor:]
 
     destination.mkdir(parents=True, exist_ok=True)
-    db_path = destination / (VERSION + ".sqlite")
+    db_path = destination / (FILE_STEM + ".sqlite")
     if db_path.exists():
         raise ValueError(f"каталог уже содержит {db_path.name}")
     db = sqlite3.connect(db_path)
     with db:
         db.executescript(SCHEMA + PERFORMANCE_SCHEMA + BORROW_SCHEMA)
-        metadata = dict(schema="1", version=VERSION, market=MARKET, network="ethereum",
+        metadata = dict(schema="2", version=VERSION, market=MARKET, network="ethereum",
                         provenance="historical_simulated_execution", order="historical",
                         start_block=str(first["block_number"]), maturity=str(first["expiry"]),
                         collateral_decimals="18", loan_decimals="6", calibration_days=str(WINDOW_DAYS),
@@ -70,9 +78,9 @@ def build(destination):
                                [(hash_, leg, str(num), str(den)) for leg, num, den in opening])
         db.execute("DROP TABLE perf_positions")  # Позиция CLI открывается из капитала конфигурации.
     db.close()
-    sha = hashlib.sha256(db_path.read_bytes()).hexdigest()
-    (destination / (VERSION + ".manifest")).write_text(
-        f"schema=1\nversion={VERSION}\nfile={db_path.name}\nsha256={sha}\n", encoding="ascii")
+    version, sha = dataset_identity(db_path, VERSION)
+    (destination / (FILE_STEM + ".manifest")).write_text(
+        f"schema=2\nversion={version}\nfile={db_path.name}\nsha256={sha}\n", encoding="ascii")
     print(json.dumps(dict(blocks=len(snapshots), warmup_trades=len(warmup), sha256=sha,
                           execution="synthetic_opening_costs_and_missing_volume_quotes")))
 

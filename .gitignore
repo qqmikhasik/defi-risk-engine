@@ -14,6 +14,7 @@ CMakeFiles/
 
 # Локальные журналы, запись сетевого сеанса и собранный архивный пример
 *.jsonl.gz
+!data/protocol_morpho/paper-26578486-v1/journal.jsonl.gz
 *.recording.jsonl
 /examples/historical-morpho-v1.sqlite
 /examples/historical-morpho-v1.manifest

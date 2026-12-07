@@ -52,7 +52,7 @@ def observation(block):
     }
 
 
-def record_scenario(path):
+def record_scenario(path, wrong_linear_price=False):
     blocks = [header(number) for number in (100, 101, 102)]
     with Recorder(path) as recording:
         def write_event(event, quotes=(), first=False):
@@ -68,9 +68,13 @@ def record_scenario(path):
         write_event(Delivery("log", second, index=8))
         write_event(Delivery("log", second, index=7))
         # Источник подтвердил price() протокола, хотя его фид помечен устаревшим (FR-DATA-07/К2).
-        write_event(Delivery("end_block", second, issue="stale_oracle_feed", observation=observation(second),
+        current = observation(second)
+        if wrong_linear_price:
+            current["oracle_price"] = str(int(current["oracle_price"]) + 1)
+        current["stale_oracle_feed"] = True
+        write_event(Delivery("end_block", second, observation=current,
                              parent_timestamp=first.timestamp),
-                    ("pt_to_base", "base_to_usdc", "base_to_usdc"))
+                    () if wrong_linear_price else ("pt_to_base", "base_to_usdc", "base_to_usdc"))
         write_event(Delivery("interrupted", second, issue="disconnected"))
         write_event(Delivery("end_block", third, observation=observation(third),
                              parent_timestamp=second.timestamp))
@@ -230,6 +234,14 @@ def main():
         assert stale["status"] == "applied" and stale["decision"]["action"] == "hold"
         assert stale["observed_oracle_price"] == PRICE and stale["decision"]["ltv"] == 0.5
         assert "устаревшее значение фида" in stale["reason"]
+        damaged = directory / "price-mismatch"
+        damaged.mkdir()
+        record_scenario(damaged / "delivery.jsonl", wrong_linear_price=True)
+        _, *rows = [json.loads(line) for line in replay(binary, damaged, 1).splitlines()]
+        bad = next(row for row in rows if row["kind"] == "end_block")
+        assert bad["status"] == "paused" and bad["decision"] is None
+        assert "Формула price() Morpho не подтверждена" in bad["reason"]
+        assert rows[-1]["decision"]["action"] == "hold"
         verify_pending_at_eof(binary, directory)
         rejects_unknown_live_oracle(binary, directory)
 

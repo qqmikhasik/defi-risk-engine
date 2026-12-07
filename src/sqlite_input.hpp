@@ -13,6 +13,7 @@ using DbRow = std::vector<std::optional<std::string>>;
 /// Проверяет SHA-256 именно того образа, который передаётся SQLite.
 class Dataset {
 public:
+    /// Открывает образ, проверяет манифест и исключает перезапись входа.
     explicit Dataset(const std::filesystem::path& manifest, const std::filesystem::path& output = {});
     ~Dataset();
     Dataset(const Dataset&) = delete;
@@ -21,7 +22,8 @@ public:
     std::vector<DbRow> query(const char* sql, const std::vector<std::string>& params = {}) const;
     /// Обязательное значение метаданных.
     std::string meta(const std::string& key) const;
-    std::string version, digest;
+    std::string version;  ///< Имя версии из манифеста.
+    std::string digest;  ///< SHA-256 проверенного образа SQLite.
 private:
     std::vector<unsigned char> image_;
     sqlite3* database_{};

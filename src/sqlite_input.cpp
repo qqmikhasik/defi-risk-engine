@@ -8,6 +8,7 @@
 #include <stdexcept>
 
 // Поддерживаются runtime-пакеты Ubuntu без установки dev-заголовков.
+/// @cond INTERNAL
 extern "C" {
 struct sqlite3_stmt;
 int sqlite3_open(const char*, sqlite3**);
@@ -23,13 +24,14 @@ int sqlite3_column_bytes(sqlite3_stmt*,int);
 int sqlite3_finalize(sqlite3_stmt*);
 unsigned char* SHA256(const unsigned char*, std::size_t, unsigned char*);
 }
-
+/// @endcond
 namespace defi_risk {
 Dataset::Dataset(const std::filesystem::path& manifest, const std::filesystem::path& output) {
     const auto fields = read_fields(manifest);
     for (auto key : {"file","schema","version","sha256"})
         if (!fields.contains(key)) throw std::invalid_argument(std::string("Манифест: отсутствует ") + key);
-    if (fields.at("schema") != "1") throw std::invalid_argument("Неизвестная схема набора");
+    const auto& schema = fields.at("schema");
+    if (schema != "1" && schema != "2") throw std::invalid_argument("Неизвестная схема набора");
     const auto path = manifest.parent_path() / fields.at("file");
     require_distinct_paths(path, output);
     std::ifstream in(path, std::ios::binary | std::ios::ate);
@@ -43,6 +45,10 @@ Dataset::Dataset(const std::filesystem::path& manifest, const std::filesystem::p
     constexpr char hex[] = "0123456789abcdef";
     for (auto b : bytes) { digest += hex[b >> 4]; digest += hex[b & 15]; }
     version = fields.at("version");
+    const bool historical_v2 = version.starts_with("historical-morpho-v2-") ||
+        (version.starts_with("morpho-history-") && version.find("-v2-") != std::string::npos);
+    if (schema == "1" && historical_v2)
+        throw std::invalid_argument("Для исторической версии " + version + " требуется схема 2");
     const auto& expected = fields.at("sha256");
     // Выпущенная в репозитории версия сохраняет привязку даже при одновременной
     // правке файла и его локального манифеста.
@@ -58,8 +64,11 @@ Dataset::Dataset(const std::filesystem::path& manifest, const std::filesystem::p
             throw std::runtime_error("Не удалось открыть образ SQLite");
         query("PRAGMA trusted_schema=OFF");
         query("PRAGMA query_only=ON");
-        if (meta("version") != version || meta("schema") != fields.at("schema"))
-            throw std::invalid_argument("Версия манифеста расходится с SQLite");
+        if (meta("schema") != schema) throw std::invalid_argument("Схема манифеста расходится с SQLite");
+        auto expected_version = meta("version");
+        if (schema == "2") expected_version += "-" + digest;
+        if (expected_version != version)
+            throw std::invalid_argument("Набор требует версию " + expected_version + ", в манифесте " + version);
     } catch (...) {
         sqlite3_close(database_);
         throw;

@@ -17,6 +17,7 @@ import time
 
 from paper_fixture_transport import CONTRACT, ENDPOINT, LIVE_ACCOUNT, MARKET, PENDLE, QUOTE_SELECTORS, SNAPSHOT
 from market_stream import READ_METHODS, SYNTHETIC_PAPER_SOURCE
+from protocol_snapshot import MORPHO
 
 USDC = "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"
 COLLATERAL = "0x" + "cd" * 20
@@ -83,9 +84,10 @@ class FixtureNode(ThreadingHTTPServer):
             if params[0]["blockHash"] != hash_at(101):
                 return []
             return [{"blockHash": hash_at(101), "blockNumber": hex(101),
-                     "logIndex": hex(index), "address": PENDLE,
-                     "topics": ["0x" + "aa" * 32], "data": "0x", "removed": False}
-                    for index in (8, 7, 8)]
+                     "logIndex": hex(index), "address": emitter,
+                     "topics": ["0x" + "aa" * 32] + ([MARKET] if emitter == MORPHO else []),
+                     "data": "0x", "removed": False}
+                    for index, emitter in ((8, PENDLE), (7, CONTRACT), (9, MORPHO), (8, PENDLE))]
         assert method == "eth_call" and params[0]["to"] == CONTRACT
         assert params[1]["requireCanonical"] is True
         number = int(params[1]["blockHash"], 16)
@@ -207,7 +209,10 @@ def exercise(binary, root, dest):
 
     _, digest = verified_recording(dest / "paper.jsonl")
     assert replay_header["dataset_sha256"] == digest
-    assert [event["log_index"] for event in paper_events if event["kind"] == "log"] == [8, 7]
+    assert [(event["block"]["number"], event["kind"], event["log_index"], event.get("log_address"))
+            for event in paper_events] == [(101,"log",8,PENDLE), (101,"log",7,CONTRACT), (101,"log",9,MORPHO),
+                                          (101,"end_block",None,None), (102,"end_block",None,None),
+                                          (103,"end_block",None,None)]
     decisions = [event for event in paper_events if event["kind"] == "end_block"]
     assert [event["block"]["number"] for event in decisions] == [101, 102, 103]
     assert decisions[0]["decision"]["action"] == "increase_leverage"
@@ -426,6 +431,14 @@ def exercise_interruption(binary, root, dest, mode):
     assert before["block"]["number"] == 101 and before["decision"]["action"] == "hold"
     assert paused["kind"] == "interrupted" and paused["issue"] == "disconnected"
     assert paused["position"] == before["position"] and paused["decision"] is None
+    assert paused["risk_basis"]["source"] == "last_confirmed_decision"
+    for row in [paused, *catchup]:
+        basis = row["risk_basis"]
+        assert basis["limits"] and row["reason"]
+        assert basis["block"] == before["block"] and basis["action"] == "hold"
+        assert basis["ltv"] == before["decision"]["ltv"] and basis["lower_ltv"] == before["decision"]["lower_ltv"]
+        assert basis["upper_ltv"] == before["decision"]["upper_ltv"] and basis["liquidation_probability"] is None
+        assert all(int(amount) == 0 for amount in basis["estimated_costs"].values())
     assert "Предупреждение на блоке 101" in output and paused["reason"] in output
     assert [e["block"]["number"] for e in catchup] == list(range(102,113))
     assert all(e["kind"] == "end_block" and e["decision"] is None and not e["operations"]
@@ -456,7 +469,7 @@ def exercise_signal(binary, root, dest, signum, baseline_header, baseline_events
                     assert node.waiting_for_next.wait(10), (signum, proc.poll(), node.errors)
                     accepted = recording.read_bytes()
                     requests = [json.loads(line)[0] for line in accepted.splitlines()[1:]]
-                    assert requests.count(["NEXT"]) == 3
+                    assert requests.count(["NEXT"]) == sum(e["block"]["number"] == 101 for e in baseline_events)
                     sent_at = time.monotonic()
                     proc.send_signal(signum)
                     output, errors = proc.communicate(timeout=10)
@@ -480,7 +493,7 @@ def exercise_signal(binary, root, dest, signum, baseline_header, baseline_events
     assert payload == accepted
     header, *events = read_journal(dest / "paper.jsonl.gz")
     assert header == baseline_header
-    assert events == baseline_events[:3]
+    assert events == [e for e in baseline_events if e["block"]["number"] == 101]
     assert events[-1]["block"]["number"] == 101 and events[-1]["position"]["open"]
     assert events[-1]["pending_order"]
     replay_header, *replay_events = replay(binary, dest)

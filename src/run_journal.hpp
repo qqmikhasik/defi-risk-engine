@@ -22,6 +22,8 @@ struct JournalContext {
     std::string provenance;                ///< Источник рыночных данных и условия имитации.
     std::optional<std::int64_t> calibration_days;  ///< Длина окна для модели TWAP этого рынка.
     BlockRef start_block;                  ///< Блок исходного снимка.
+    std::optional<UInt256> initial_morpho_liquidity;  ///< Доступный USDC при оценке по образцу Morpho.
+    bool morpho_opening_gas_sample{};  ///< Расход газа основан на транзакции Morpho блока 22516665.
     Costs opening_costs;                  ///< Расходы на открытие виртуальной позиции.
     Position initial_position;            ///< Исходные балансы после открытия.
     std::optional<UInt256> initial_oracle_value_of_collateral;  ///< Оценка исходного залога.
@@ -49,7 +51,9 @@ struct RunReport {
 class RunJournal {
 public:
     /// @brief Создаёт файл и записывает версию, настройки и происхождение данных.
-    RunJournal(const RunSettings& settings, const JournalContext& context);
+    RunJournal(const RunSettings& settings, const JournalContext& context, bool resumable = false);
+    /// Показывает, воспроизводится ли уже подтверждённый префикс после аварии.
+    bool restoring() const;
     /// @brief Освобождает файл. Для проверки результата записи вызывается finish().
     ~RunJournal();
     /// @brief Пишет запись и, если доступна, оценку залога по оракулу в USDC.
@@ -74,6 +78,12 @@ public:
 
     /// @brief Объясняет отображаемые в консоли величины.
     void legend() const;
+
+    /// @brief Называет главный фактор риска для TWAP или линейного дисконта Morpho (FR-RISK-06/К2).
+    void morpho_risk_factor(bool uses_twap) const;
+
+    /// Выводит верхний LTV при четырёх размерах depeg для линейного оракула (FR-RISK-15).
+    void depeg_table(double liquidation_threshold, double stress_rate, double switch_seconds) const;
 
     /// @brief Выводит предупреждения, действия и периодические строки состояния.
     void append(const EventResult& result);

@@ -21,6 +21,10 @@ class MarketNotFound(ValueError):
     """Рынок Morpho отсутствует на проверенном блоке (FR-MODE-05/К5)."""
 
 
+class UnsupportedOracle(RuntimeError):
+    """Известно, что активная цепочка оракула не позволяет рассчитать прогноз (FR-RISK-03)."""
+
+
 def hex_input(value, size):
     if not isinstance(value, str) or not re.fullmatch(r"0x[0-9a-fA-F]{%d}" % (size * 2), value):
         raise ValueError(f"ожидается hex-строка длиной {size} байт")
@@ -119,13 +123,13 @@ def ojo_inputs(out, call, code_hash):
                twap_scale=str(scale), feed_updated_at=t1 if active == twap else t2)
 
 
-def snapshot(rpc, market_id, account, block):
+def snapshot(rpc, market_id, account, block, *, canonical_header=None):
     market_id = hex_input(market_id, 32)
     account = hex_input(account, 20)
-    if int(rpc.read("eth_chainId", []), 16) != 1:
+    if canonical_header is None and int(rpc.read("eth_chainId", []), 16) != 1:
         raise ValueError("ожидается Ethereum mainnet")
     block_tag = "latest" if block == "latest" else hex(int(block))
-    header = rpc.read("eth_getBlockByNumber", [block_tag, False])
+    header = canonical_header or rpc.read("eth_getBlockByNumber", [block_tag, False])
     number, timestamp = (int(header[k], 16) for k in ("number", "timestamp"))
     if block_tag != "latest" and hex(number) != block_tag:
         raise ValueError("узел вернул другой блок")
@@ -148,19 +152,40 @@ def snapshot(rpc, market_id, account, block):
         return hashlib.sha256(bytes.fromhex(raw[2:])).hexdigest()
 
     mid = int(market_id, 16)
-    params = call(MORPHO, "2c3c9157", [mid], 5)  # idToMarketParams
+    # Независимые чтения состояния и позиции закреплены одним хешем. Один сетевой обмен
+    # оставляет достаточно времени обработать текущий блок до следующего.
+    from protocol_meta import MARKET_ID as LINEAR_MARKET_ID
+    params = call(MORPHO, "2c3c9157", [mid], 5)
     loan, token, oracle, irm = map(address, params[:4])
     if loan == ZERO or token == ZERO or oracle == ZERO:
         raise MarketNotFound(f"рынок {market_id} не найден на блоке {number}")
-    state = call(MORPHO, "5c60e39a", [mid], 6)  # market
-    _, shares, collateral = call(MORPHO, "93c52062", [mid, int(account, 16)], 3)  # position
-    rate = 0 if irm == ZERO else call(irm, "8c00bf6b", params + state)[0]  # borrowRateView
-    price, = call(oracle, "a035b1fe")  # price()
-    digest = code_hash(oracle)
+    if market_id == LINEAR_MARKET_ID:
+        from protocol_oracle_history import calldata, words
+        market_calls = (("5c60e39a", (mid,), 6), ("93c52062", (mid, int(account, 16)), 3))
+        response = rpc.batch([("eth_call", [{"to": MORPHO, "data": calldata(sig, *args)}, pinned])
+                              for sig, args, _ in market_calls])
+        state, (_, shares, collateral) = [
+            tuple(words(raw, size)) for raw, (_, _, size) in zip(response, market_calls)]
+        detail = [("eth_call", [{"to": oracle, "data": "0xa035b1fe"}, pinned]),
+                  ("eth_getCode", [oracle, pinned])]
+        if irm != ZERO:
+            detail.append(("eth_call", [{"to": irm, "data": calldata("8c00bf6b", *params, *state)}, pinned]))
+        response = rpc.batch(detail)
+        price, = words(response[0], 1)
+        if not re.fullmatch(r"0x(?:[0-9a-fA-F]{2})+", response[1]):
+            raise ValueError("узел не вернул код оракула")
+        digest = hashlib.sha256(bytes.fromhex(response[1][2:])).hexdigest()
+        rate = words(response[2], 1)[0] if irm != ZERO else 0
+    else:
+        state = call(MORPHO, "5c60e39a", [mid], 6)
+        _, shares, collateral = call(MORPHO, "93c52062", [mid, int(account, 16)], 3)
+        rate = 0 if irm == ZERO else call(irm, "8c00bf6b", params + state)[0]
+        price, = call(oracle, "a035b1fe")
+        digest = code_hash(oracle)
     out = dict(block_number=number, block_hash=block_hash, parent_hash=hex_input(header["parentHash"], 32),
                timestamp=timestamp, market_id=market_id, account=account, loan_token=loan, collateral_token=token,
                oracle=oracle, irm=irm, oracle_price=str(price), total_borrow_assets=str(state[2]),
-               total_borrow_shares=str(state[3]), borrow_shares=str(shares), collateral=str(collateral),
+               available_borrow_assets=str(state[0] - state[2]), total_borrow_shares=str(state[3]), borrow_shares=str(shares), collateral=str(collateral),
                last_update=state[4], borrow_rate_wad=str(rate), lltv_wad=str(params[4]),
                oracle_type="unknown", oracle_runtime_sha256=digest)
     if digest == ORACLE_SHA:
@@ -178,6 +203,13 @@ def snapshot(rpc, market_id, account, block):
                        feed_updated_at=updated_at, oracle_scale_factor=str(scale))
     if digest == OJO_ROOT_SHA:
         ojo_inputs(out, call, code_hash)
+    if market_id == LINEAR_MARKET_ID:
+        from protocol_meta import ROOT_SHA, inputs
+        if digest == ROOT_SHA:
+            out.update(inputs(rpc, out))
+    from protocol_meta_2026 import ROOT_SHA as EARLY_META_SHA, read_inputs
+    if market_id != LINEAR_MARKET_ID and digest == EARLY_META_SHA:
+        read_inputs(out, call, code_hash, rpc)
     return out
 
 
@@ -192,7 +224,7 @@ def main():
         for block in args.block:
             print(json.dumps(snapshot(Rpc(args.rpc), args.market, args.account, block),
                              separators=(",", ":"), sort_keys=True), flush=True)
-    except (ValueError, KeyError, TypeError, OSError, TimeoutError, urllib.error.URLError) as error:
+    except (UnsupportedOracle, ValueError, KeyError, TypeError, OSError, TimeoutError, urllib.error.URLError) as error:
         print(f"Ошибка чтения позиции: {error}", file=sys.stderr)
         return 1
     return 0

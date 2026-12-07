@@ -78,6 +78,35 @@ def log(block, index, address=PENDLE):
 
 
 class MarketStreamTest(unittest.TestCase):
+    def test_checkpoint_resumes_inside_block_then_reconciles_fork(self):
+        from network_checkpoint import NetworkCheckpoint
+
+        first, second = header(100, 0, 0), header(101, 0, 0)
+        node = FakeNode([first])
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "cursor.sqlite"
+            writer = NetworkCheckpoint(path)
+            stream = BlockStream([node], MARKET, ZERO, read_snapshot=snapshot)
+            writer.commit(stream, [(["INIT"], wire_event(stream.initial))])
+            node.blocks[101] = second
+            node.logs[second["hash"]] = [log(second, 8), log(second, 7)]
+            event = stream.next()
+            self.assertEqual(event.index, 8)
+            writer.commit(stream, [(["NEXT"], wire_event(event))])
+            writer.close()
+
+            reader = NetworkCheckpoint(path)
+            try:
+                restored = BlockStream([node], MARKET, ZERO, read_snapshot=snapshot, checkpoint=reader)
+                self.assertEqual(restored.next().index, 7)
+                self.assertEqual(restored.next().kind, "end_block")
+                node.blocks[101] = header(101, 1, 0)
+                fork = restored.next()
+                self.assertEqual((fork.kind, fork.ancestor), ("reorg", first["hash"]))
+                self.assertEqual(restored.next().header.hash, node.blocks[101]["hash"])
+            finally:
+                reader.close()
+
     def test_redemption_reads_header_and_quote_at_one_hash(self):
         from market_stream import ReadOnlyRpc
         from protocol_quotes import quote_leg, MARKET as archive_market
@@ -177,6 +206,19 @@ class MarketStreamTest(unittest.TestCase):
         self.assertEqual(stream.implied_rates(blocks[-1]["hash"], 24), [
             (1024, "55", blocks[1]["hash"]), (1036, "57", blocks[2]["hash"]),
             (1048, "58", blocks[3]["hash"])])
+        saved = node.trades
+        node.trades = []
+        checked = []
+        def index_has_rates(market, first, last):
+            checked.append((market, first, last))
+            return True
+        stream.index_has_rates = index_has_rates
+        with self.assertRaisesRegex(ValueError, "пустое окно.*Blockscout"):
+            stream.implied_rates(blocks[-1]["hash"], 24)
+        self.assertEqual(checked, [(PENDLE, 3, 4)])
+        stream.index_has_rates = lambda market, first, last: False
+        self.assertEqual(len(stream.implied_rates(blocks[-1]["hash"], 24)), 1)
+        node.trades = saved
         self.assertEqual(node.market_state_pin, {"blockHash": blocks[1]["hash"],
                                                  "requireCanonical": True})
         node.trades[1]["blockHash"] = blocks[0]["hash"]

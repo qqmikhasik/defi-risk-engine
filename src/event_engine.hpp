@@ -93,6 +93,8 @@ struct Event {
     std::optional<UInt256> observed_oracle_price{}; ///< price() Morpho в масштабе 10^36.
     std::optional<UInt256> observed_log_implied_rate_wad{}; ///< ln implied rate, WAD.
     UInt256 accrued_collateral{};  ///< Прирост залога от индекса депозита Aave на событии.
+    std::string log_address{};     ///< Контракт, выпустивший лог.
+    std::string log_topic{};       ///< Сигнатура события (topic0), если она есть.
 };
 
 /// @brief Направление обмена в выбранном рынке, включая выкуп PT.
@@ -185,10 +187,13 @@ struct RiskAssessment {
     std::optional<UInt256> reduce_debt;        ///< Объём погашаемого долга.
     std::optional<UInt256> reduce_collateral;  ///< Объём реализуемого PT.
     std::optional<UInt256> increase_debt;       ///< Объём дополнительного займа.
-    std::optional<double> health_factor{}, price_drop_to_liquidation{}, debt_growth_to_liquidation{};
+    std::optional<double> health_factor{};  ///< Допустимый долг, делённый на текущий.
+    std::optional<double> price_drop_to_liquidation{};  ///< Относительное снижение стоимости залога до порога.
+    std::optional<double> debt_growth_to_liquidation{};  ///< Относительное увеличение долга до порога.
     std::optional<double> reserve_ltv{};  ///< LTV по резервному оракулу во время расхождения.
     std::optional<std::int64_t> switch_seconds_left{};  ///< Оставшееся время таймера.
     bool probability_available{true};  ///< Количественная вероятностная модель применима.
+    std::optional<unsigned> increase_limit_bps{};  ///< Предел LTV, при превышении которого заём недоступен.
 };
 
 /// @brief Расчёт риска для актуальной позиции и данных, доступных на данном событии.
@@ -214,6 +219,21 @@ struct Decision {
     UInt256 debt_amount;                ///< Объём изменения долга в USDC.
     UInt256 collateral_amount;          ///< Объём реализации залога в PT.
     Costs costs;                        ///< Расходы, известные на блоке решения.
+};
+
+/// @brief Числа последнего решения и блок, на котором их можно было вычислить.
+struct DecisionBasis {
+    BlockRef block;                       ///< Достоверный источник оценки.
+    std::optional<std::uint64_t> log_index; ///< Индекс, если решение принято на логе.
+    Action action;                        ///< Действие, для которого оценены расходы.
+    double ltv;                           ///< LTV позиции на момент решения.
+    double lower;                         ///< Нижняя граница LTV для увеличения долга.
+    double upper;                         ///< Верхняя граница LTV для сокращения долга.
+    std::optional<double> probability;    ///< Вероятность, если применима модель.
+    Costs costs;                          ///< Расходы выбранного действия на этом блоке.
+
+    /// @brief Сохраняет оценку без исходных данных последующих блоков.
+    DecisionBasis(const Event& event, const Decision& decision);
 };
 
 /// @brief Неизменяемое намерение на следующий блок.
@@ -336,6 +356,7 @@ struct EventResult {
     Position position;                       ///< Итоговые балансы.
     Costs cumulative_costs;                  ///< Расходы принятой ветви.
     std::optional<ObservedRisk> observed_risk{};  ///< Риск по доступным входам, даже когда решение отложено.
+    std::optional<DecisionBasis> last_decision_basis{}; ///< Последняя достоверная оценка на принятой ветви.
     std::optional<Decision> decision;        ///< Решение, если принято.
     std::optional<Order> created_order;      ///< Новый приказ, если сформирован.
     std::optional<Order> pending_order;      ///< Приказ, ожидающий следующего блока.
@@ -379,6 +400,7 @@ private:
         std::optional<Order> pending;
         DataIssue issue{DataIssue::none};
         bool maturing{false};
+        std::optional<DecisionBasis> last_basis{};
     };
 
     struct BlockProgress {

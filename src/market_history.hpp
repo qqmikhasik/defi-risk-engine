@@ -10,24 +10,33 @@
 namespace defi_risk {
 /// Наблюдение в конце блока. Цены Morpho в единицах 10^36.
 struct MarketObservation {
-    UInt256 oracle, base_price, discount_wad, lltv_wad;
-    double debt_rate{}, stress_rate{}, switch_seconds{}, pt_yield{}, borrow_apr{};
-    UInt256 rebalance_cost;
-    Costs costs;
-    UInt256 redemption_num, redemption_den;
+    UInt256 oracle;  ///< Цена залога по оракулу Morpho.
+    UInt256 base_price;  ///< Цена базового актива для расчёта дисконта.
+    UInt256 discount_wad;  ///< Годовой дисконт PT в масштабе 10^18.
+    UInt256 lltv_wad;  ///< Порог ликвидации рынка в масштабе 10^18.
+    double debt_rate{};  ///< Ставка роста долга за секунду.
+    double stress_rate{};  ///< Стрессовая ставка роста долга за секунду.
+    double switch_seconds{};  ///< Длительность стрессового сценария в секундах.
+    double pt_yield{};  ///< Годовая доходность PT.
+    double borrow_apr{};  ///< Годовая ставка займа.
+    UInt256 rebalance_cost;  ///< Затраты ребалансировки в минимальных единицах USDC.
+    Costs costs;  ///< Газ, комиссии и проскальзывание.
+    UInt256 redemption_num;  ///< Числитель курса выкупа PT.
+    UInt256 redemption_den;  ///< Знаменатель курса выкупа PT.
     std::optional<UInt256> reserve_price{};  ///< Цена резервного источника при запущенном таймере.
     std::optional<std::int64_t> switch_at{};  ///< Время переключения на резерв из наблюдения.
 };
 
 /// Вероятность и граница TWAP для текущих входов и LTV.
 struct MarketForecast {
-    double upper_ltv;
-    double liquidation_probability;
+    double upper_ltv;  ///< Верхний допустимый LTV.
+    double liquidation_probability;  ///< Вероятность ликвидации при текущем LTV.
 };
 
 /// Исторический режим упорядочивает логи по индексу, запись paper хранит доставку.
 class MarketHistory final : public EventSource {
 public:
+    /// Открывает историю выбранного рынка из проверенного набора.
     MarketHistory(const Dataset& data, const RunSettings& settings);
     std::optional<Event> next() override;
     QuoteResponse quote(const QuoteRequest&) override;
@@ -42,6 +51,8 @@ public:
     std::vector<RateTrade> rates_at(const BlockRef&, std::int64_t since) const;
     /// Индекс Morpho после начисления процентов на наблюдавшемся блоке.
     std::optional<MorphoBorrowIndex> borrow_index(const BlockRef&) const;
+    /// Свободный заём USDC на данном блоке, если набор содержит историю ликвидности.
+    std::optional<UInt256> available_borrow(const BlockRef&) const;
     /// Рыночный прогноз для текущего LTV по истории, доступной к этому блоку.
     std::optional<MarketForecast> forecast(const Position&, const Event&, const MarketObservation&);
     /// Время погашения выбранного рынка.
@@ -52,7 +63,8 @@ private:
     std::size_t cursor_{};
     std::int64_t maturity_{};
     bool simulated_quotes_{}, twap_{}, delivery_order_{}, indexed_morpho_{};
-    double epsilon_{};
+    bool has_quote_costs_{}, meta_twap_{}, has_liquidity_{};
+    TwapRiskConfig twap_config_;
     std::int64_t window_seconds_{};
     std::optional<TwapRiskResult> last_forecast_;
     std::optional<std::int64_t> forecast_at_;

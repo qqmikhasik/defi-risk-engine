@@ -1,4 +1,5 @@
-/// @file Целочисленная формула PendlePYOracleLib и LogExpMath (FR-RISK-02/04).
+/// @file
+/// @brief Целочисленная формула PendlePYOracleLib и LogExpMath (FR-RISK-02/04).
 #include "protocol_oracle.hpp"
 
 #include <algorithm>
@@ -60,6 +61,24 @@ UInt256 pendle_pt_to_asset(const PendleTwap& t) {
     const auto py = t.py_cached_in_block ? t.py_index_stored : std::max(t.sy_index, t.py_index_stored);
     if (py == 0) throw std::invalid_argument("нулевой индекс PY");
     return t.sy_index < py ? price * t.sy_index / py : price;
+}
+
+bool matches_meta_twap_price(const UInt256& twap, const UInt256& primary_scale,
+                             const UInt256& backup_numerator, const UInt256& backup_denominator,
+                             const UInt256& backup_price, bool primary_active, const UInt256& active_price) {
+    if (twap == 0 || primary_scale == 0 || backup_numerator == 0 || backup_denominator == 0 ||
+        backup_price == 0 || active_price == 0) return false;
+    const auto backup = twap * backup_numerator / backup_denominator;
+    return backup == backup_price && (primary_active ? twap * primary_scale : backup) == active_price;
+}
+
+std::optional<UInt256> linear_discount_price(std::uint64_t timestamp, std::uint64_t expiry,
+                                             const UInt256& discount_wad, const UInt256& numerator,
+                                             const UInt256& denominator) {
+    const auto remaining = expiry > timestamp ? expiry - timestamp : 0;
+    const auto discount = discount_wad * remaining / (365ULL * 86400);
+    if (discount >= kWad || denominator == 0 || numerator == 0) return std::nullopt;
+    return (kWad - discount) * numerator / denominator;
 }
 
 }  // namespace defi_risk
