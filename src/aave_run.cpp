@@ -68,7 +68,7 @@ void virtual_health(AavePoint& o, const Position& p) {
     o.debt = p.debt;
     o.collateral_base = p.collateral * o.pt_price / o.pt_unit;
     o.debt_base = ceil_div(p.debt * o.usdc_price, o.debt_unit);
-    o.hf_wad = o.debt_base == 0 ? UInt256{} :
+    o.hf_wad = o.debt_base == 0 ? UInt256("115792089237316195423570985008687907853269984665640564039457584007913129639935") :
         (o.collateral_base * o.lt_bps * kWad + o.debt_base / 2) / o.debt_base / 10000;
 }
 
@@ -283,6 +283,7 @@ int run_aave_points(const RunSettings& s, const std::string& version, const std:
     context.dataset_version = version;
     context.dataset_sha256 = digest == "-" ? "" : digest;
     context.provenance = digest == "-" ? "ethereum_rpc" : provenance;
+    if (provenance == "synthetic_aave") context.network = "synthetic";
     if (!live) context.opening_costs = observation->trading->market.costs;
     context.initial_oracle_value_of_collateral = value_usdc(*observation, initial.collateral);
     context.initial_position = initial;
@@ -320,7 +321,7 @@ int run_aave_points(const RunSettings& s, const std::string& version, const std:
                 event.issue = DataIssue::disconnected;
             }
             auto control = engine.process(event);
-            std::cout << "Блок " << event.block.number << ": " << control.reason << std::endl;
+            console.append(control);
             journal.append(control, value_usdc(saved->second, control.position.collateral));
             observation = next();
             continue;
@@ -343,12 +344,8 @@ int run_aave_points(const RunSettings& s, const std::string& version, const std:
             apply_liquidation(event, o);
         }
         auto result = engine.process(event);
-        console.append(result);
-        const auto warn = [&](const std::string& message) {
-            if (!result.reason.empty()) result.reason += ". ";
-            result.reason += message;
-            std::cout << message << '\n';
-        };
+        std::vector<std::string> protocol_warnings;
+        const auto warn = [&](std::string message) { protocol_warnings.push_back(std::move(message)); };
         if (previous && (previous->implementation != o.implementation || previous->revision != o.revision))
             warn("Блок " + std::to_string(o.block.number) + ": реализация Aave " + previous->implementation +
                  " (ревизия " + std::to_string(previous->revision) + ") → " + o.implementation +
@@ -377,6 +374,13 @@ int run_aave_points(const RunSettings& s, const std::string& version, const std:
         else if (o.collateral_base == 0) metrics += " LTV=inf";
         else metrics += " LTV=" + o.debt_base.str() + "/" + o.collateral_base.str();
         if (o.upper_wad) metrics += " L_U_wad=" + o.upper_wad->str();
+        console.append(result);
+        for (const auto& message : protocol_warnings) {
+            std::cout << '[' << event.block.timestamp << "] Предупреждение на блоке " << event.block.number
+                      << ". " << message << ". " << metrics << '\n';
+            if (!result.reason.empty()) result.reason += ". ";
+            result.reason += message;
+        }
         if (!result.reason.empty()) result.reason += ". ";
         result.reason += metrics;
         std::cout << metrics << '\n';

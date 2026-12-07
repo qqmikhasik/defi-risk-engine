@@ -80,6 +80,45 @@ def position_history(binary=None, rpc=None):
     print("Aave v1: проверены 10 состояний позиции и переход 11→12 на 26392162.")
 
 
+def inspect_paper_markets(url, tag):
+    """Наличие PT до погашения для внешнего Aave paper, FR-MODE-02/FR-POS-05."""
+    rpc = Rpc(url)
+    assert int(rpc.read("eth_chainId", []),16)==1
+    head = rpc.read("eth_getBlockByNumber",[tag,False])
+    pin = dict(blockHash=head["hash"], requireCanonical=True)
+    def call(address,selector):
+        return ("eth_call",[dict(to=address,data=selector),pin])
+    raw = bytes.fromhex(rpc.read(*call(POOL,"0xd1946dbc"))[2:])  # getReservesList()
+    assert len(raw)>=64 and int.from_bytes(raw[:32],"big")==32
+    count = int.from_bytes(raw[32:64],"big")
+    assert len(raw)==(2+count)*32
+    reserves = ["0x"+raw[i+12:i+32].hex() for i in range(64,len(raw),32)]
+    pts = []
+    for i in range(0,count,6):
+        group=reserves[i:i+6]
+        values=rpc.batch([call(a,"0x95d89b41") for a in group])  # symbol()
+        for address, encoded in zip(group,values,strict=True):
+            text=bytes.fromhex(encoded[2:])
+            if len(text)>32:
+                assert int.from_bytes(text[:32],"big")==32
+                size=int.from_bytes(text[32:64],"big")
+                assert len(text)>=64+size
+                text=text[64:64+size]
+            symbol=text.rstrip(b"\\0").decode()
+            if symbol.upper().startswith("PT-"):
+                pts.append((address,symbol))
+    now=int(head["timestamp"],16)
+    results=[]
+    for i in range(0,len(pts),6):
+        group=pts[i:i+6]
+        expiry=rpc.batch([call(a,"0xe184c9be") for a,_ in group])  # expiry()
+        for (address,symbol), end in zip(group,expiry,strict=True):
+            results.append(dict(address=address,symbol=symbol,expiry=words(end,1)[0]))
+    return dict(network="ethereum",pool=POOL,block=int(head["number"],16),hash=head["hash"],
+                timestamp=now,reserve_count=count,pt_reserves=results,
+                unexpired=sum(r["expiry"]>now for r in results))
+
+
 def recorded():
     data = json.loads((ROOT / "data/protocol_aave/upgrade_481.json").read_text(encoding="utf-8"))
     log, execution, payload = data["payload_executed"], data["governance_event"], data["payload"]
@@ -121,7 +160,12 @@ if __name__ == "__main__":
     parser.add_argument("--rpc", help="архивный узел Ethereum для чтения двух реализаций")
     parser.add_argument("--binary", help="штатный CLI для проверки архивной позиции в режиме live")
     parser.add_argument("--position-rpc", help="повторить 30 независимых eth_call через архивный узел")
+    parser.add_argument("--paper-markets-rpc",help="узел для сверки сроков PT в Aave Ethereum Core")
+    parser.add_argument("--block",default="latest",help="блок проверки сроков PT, hex либо latest")
     options = parser.parse_args()
+    if options.paper_markets_rpc:
+        print(json.dumps(inspect_paper_markets(options.paper_markets_rpc,options.block),
+                         ensure_ascii=False,sort_keys=True))
     position_history(options.binary, Rpc(options.position_rpc) if options.position_rpc else None)
     event = recorded()
     print("Verified recorded Ethereum payload 481, height",event["blockNumber"],"hash",event["blockHash"],"log",event["logIndex"])
