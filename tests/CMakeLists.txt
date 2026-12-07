@@ -50,6 +50,8 @@ add_test(NAME Aave.ArchivedPaperOpening COMMAND ${Python3_EXECUTABLE} -B
     ${CMAKE_CURRENT_SOURCE_DIR}/check_aave_paper_archive.py $<TARGET_FILE:defi-risk-engine>)
 add_test(NAME Aave.HistoricalBacktest COMMAND ${Python3_EXECUTABLE} -B
     ${CMAKE_CURRENT_SOURCE_DIR}/check_aave_historical_cli.py $<TARGET_FILE:defi-risk-engine>)
+add_test(NAME Aave.FebruaryPaperOpening COMMAND ${Python3_EXECUTABLE} -B
+    ${CMAKE_CURRENT_SOURCE_DIR}/check_aave_february.py $<TARGET_FILE:defi-risk-engine>)
 add_test(NAME Aave.ArchivedLiveRecommendation COMMAND ${Python3_EXECUTABLE} -B
     ${CMAKE_CURRENT_SOURCE_DIR}/check_aave_live_archive.py $<TARGET_FILE:defi-risk-engine>)
 add_test(NAME Aave.DiscountedQuotes COMMAND ${Python3_EXECUTABLE} -B
