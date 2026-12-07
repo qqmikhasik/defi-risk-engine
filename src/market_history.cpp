@@ -131,10 +131,9 @@ std::optional<MarketObservation> MarketHistory::observation(const BlockRef& ref)
         if (pendle_pt_to_asset(state)*UInt256(field(t,6)) != o.oracle || o.oracle==0) return {};
         return o;
     }
-    const auto remaining = std::max<std::int64_t>(0, maturity_ - ref.timestamp);
-    const auto discount = o.discount_wad * UInt256(remaining) / UInt256(kYear);
-    if (discount >= kWad || o.oracle == 0 || o.redemption_den == 0 ||
-        o.base_price * (kWad-discount) / kWad != o.oracle) return {};
+    if (ref.timestamp < 0 || maturity_ < 0 || o.oracle == 0 || o.redemption_den == 0 ||
+        linear_discount_price(ref.timestamp, maturity_, o.discount_wad, o.base_price, kWad) != o.oracle)
+        return {};
     // Таблица присутствует в записях рынка с мета-оракулом. Источник сохраняет его таймер.
     if (!data_.query("SELECT name FROM sqlite_master WHERE type='table' AND name='oracle_switch'").empty()) {
         auto timer = data_.query("SELECT reserve_price,switch_at FROM oracle_switch WHERE hash=?", {ref.hash});

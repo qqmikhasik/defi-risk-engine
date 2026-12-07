@@ -191,6 +191,9 @@ TEST(EventEngine, RestoresPendingOrderAndRemovesOrphanedCosts) {
     EXPECT_EQ(restored.operations[0].kind, OperationKind::orphaned_order);
     EXPECT_EQ(restored.position.debt, 200);
     EXPECT_EQ(restored.cumulative_costs, Costs{});
+    ASSERT_TRUE(restored.last_decision_basis);
+    EXPECT_EQ(restored.last_decision_basis->block.hash, "100");
+    EXPECT_EQ(restored.last_decision_basis->costs, Costs{});
     ASSERT_TRUE(restored.pending_order);
     EXPECT_EQ(restored.pending_order->origin_sequence, 1);
 

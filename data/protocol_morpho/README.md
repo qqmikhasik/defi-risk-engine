@@ -65,3 +65,17 @@ python3 -B tools/check_pendle_23030000.py --repo . --probe build/tests/protocol_
 cmp build/pendle-23030000.json data/protocol_morpho/pendle-23030000-v1.json
 ctest --test-dir build -R ProtocolMorpho.TwapFromPublishedSwaps --output-on-failure
 ```
+
+## PT-sUSDe-25FEB2027 и линейный MetaOracle
+
+Набор [linear-meta-v1.jsonl](linear-meta-v1.jsonl) содержит 100 заранее выбранных высот от 26 573 000 до 26 577 950 с шагом 50. На каждом каноническом хеше Blast прочитал текущую ветвь, годовой дисконт, дату погашения и ответы фидов. MEV Blocker отдельно вернул цену корневого контракта. На всех ста блоках действовала основная ветвь. SHA-256 файла `147e889e8e260e5febb19361a8a42ca348abf1edd7c3bf3a5e97ef20b938ee90`.
+
+Верхний контракт MetaOracleDeviationTimelock выбирает между двумя MorphoChainlinkOracleV2. Основной использует PendleSparkLinearDiscountOracle. Резервный дополнительно умножает на отношение цен двух фидов. Если код или состав известной цепочки меняется, источник требует новой проверки. В формуле линейного фида `updatedAt` равен 0 по контракту. [Корневой контракт](https://etherscan.io/address/0x7281b7d67725a4fa37819915b2accb6438b7c3cc#code) · [Линейный фид](https://etherscan.io/address/0x9f1b325d13bb04ecb9fa53dfc48363ec69186bd7#code)
+
+```sh
+python3 -B tools/check_linear_meta.py --rpc https://eth-mainnet.public.blastapi.io --rpc https://rpc.mevblocker.io > build/linear-meta.jsonl
+cmp build/linear-meta.jsonl data/protocol_morpho/linear-meta-v1.jsonl
+ctest --test-dir build -R ProtocolMorpho.LinearMetaPrice --output-on-failure
+```
+
+Для виртуального открытия оценка газа равна произведению 990 824 единиц исторического открытия на верхнюю медиану фактических цен газа блока. Перевод в USDC использует ETH/USD и USDC/USD на том же хеше. На проверенном маршруте Pendle сообщает сбор в SY. Для сравнения объёмов опорная котировка составляет 10⁻⁶ токена. Сбор Uniswap V2 составляет 0,3%, ценовое воздействие вычисляется по резервам до обмена. Обе составляющие уже входят в количество полученного токена. В сценарии закрытия и ребалансировки используется тот же бюджет единиц газа. [Историческое открытие](opening-22516665.md) · [Историческая ребалансировка](increase-22494433.md)

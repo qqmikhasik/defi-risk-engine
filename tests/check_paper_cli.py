@@ -426,6 +426,14 @@ def exercise_interruption(binary, root, dest, mode):
     assert before["block"]["number"] == 101 and before["decision"]["action"] == "hold"
     assert paused["kind"] == "interrupted" and paused["issue"] == "disconnected"
     assert paused["position"] == before["position"] and paused["decision"] is None
+    assert paused["risk_basis"]["source"] == "last_confirmed_decision"
+    for row in [paused, *catchup]:
+        basis = row["risk_basis"]
+        assert basis["limits"] and row["reason"]
+        assert basis["block"] == before["block"] and basis["action"] == "hold"
+        assert basis["ltv"] == before["decision"]["ltv"] and basis["lower_ltv"] == before["decision"]["lower_ltv"]
+        assert basis["upper_ltv"] == before["decision"]["upper_ltv"] and basis["liquidation_probability"] is None
+        assert all(int(amount) == 0 for amount in basis["estimated_costs"].values())
     assert "Предупреждение на блоке 101" in output and paused["reason"] in output
     assert [e["block"]["number"] for e in catchup] == list(range(102,113))
     assert all(e["kind"] == "end_block" and e["decision"] is None and not e["operations"]

@@ -42,9 +42,12 @@ add_test(NAME Network.PaperRecordingRoundTrip COMMAND ${Python3_EXECUTABLE} -B
     ${CMAKE_CURRENT_SOURCE_DIR}/check_paper_cli.py $<TARGET_FILE:defi-risk-engine> ${PROJECT_SOURCE_DIR})
 add_test(NAME Aave.ArchivedPaperOpening COMMAND ${Python3_EXECUTABLE} -B
     ${CMAKE_CURRENT_SOURCE_DIR}/check_aave_paper_archive.py $<TARGET_FILE:defi-risk-engine>)
+add_test(NAME Network.ResumesAfterSigkill COMMAND ${Python3_EXECUTABLE} -B
+    ${CMAKE_CURRENT_SOURCE_DIR}/check_network_resume.py $<TARGET_FILE:defi-risk-engine> ${PROJECT_SOURCE_DIR})
 add_test(NAME Aave.UpgradeHistory COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/aave_upgrade_history_test.py)
 add_test(NAME Backtest.ResumesAfterSigkill COMMAND ${Python3_EXECUTABLE} -B
     ${CMAKE_CURRENT_SOURCE_DIR}/check_resume_cli.py $<TARGET_FILE:defi-risk-engine> ${PROJECT_SOURCE_DIR}/examples)
+add_test(NAME Aave.OracleHistory COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/aave_oracle_history_test.py)
 add_test(NAME ConsoleOutput.CommandLineContract COMMAND ${Python3_EXECUTABLE} -B
     ${CMAKE_CURRENT_SOURCE_DIR}/console_contract_test.py $<TARGET_FILE:defi-risk-engine> ${PROJECT_SOURCE_DIR}/examples)
 add_test(NAME Aave.Source COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/aave_source_test.py)
@@ -65,3 +68,17 @@ add_test(NAME ProtocolMorpho.ArchivePositions COMMAND ${Python3_EXECUTABLE}
 add_test(NAME Backtest.CommandLineAcceptance
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/check_cli.py
             $<TARGET_FILE:defi-risk-engine> ${PROJECT_SOURCE_DIR}/examples)
+
+add_test(NAME Archive.OpeningCostsAt22516665 COMMAND ${Python3_EXECUTABLE} -B
+    ${CMAKE_CURRENT_SOURCE_DIR}/check_archived_opening.py $<TARGET_FILE:defi-risk-engine>)
+add_test(NAME Archive.ExecutionCostsAt22494433 COMMAND ${Python3_EXECUTABLE} -B
+    ${CMAKE_CURRENT_SOURCE_DIR}/check_archived_execution.py $<TARGET_FILE:defi-risk-engine>)
+add_test(NAME ProtocolMorpho.LinearMetaPrice COMMAND ${Python3_EXECUTABLE} -B
+    ${PROJECT_SOURCE_DIR}/tools/check_linear_meta.py --data
+    ${PROJECT_SOURCE_DIR}/data/protocol_morpho/linear-meta-v1.jsonl --probe $<TARGET_FILE:protocol_probe>)
+set(PAPER_V1 ${PROJECT_SOURCE_DIR}/data/protocol_morpho/paper-26578486-v1)
+add_test(NAME Network.MainnetPaperArchive COMMAND ${Python3_EXECUTABLE} -B
+    ${PROJECT_SOURCE_DIR}/tools/check_mainnet_paper.py ${PAPER_V1}/delivery.jsonl
+    --reference ${PAPER_V1}/reference.jsonl --paper ${PAPER_V1}/journal.jsonl.gz --binary $<TARGET_FILE:defi-risk-engine>)
+add_test(NAME Network.DataQualityRecovery COMMAND ${Python3_EXECUTABLE} -B
+    ${CMAKE_CURRENT_SOURCE_DIR}/check_data_quality_cli.py $<TARGET_FILE:defi-risk-engine>)

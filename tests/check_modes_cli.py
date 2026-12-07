@@ -124,6 +124,8 @@ def check_settings(binary, examples, directory, environment):
         expect_error(run_config(binary, run_dir, {**settings, "private_key": "placeholder"}, environment),
                      "private_key", "неизвестный")
 
+        expect_error(run_config(binary, run_dir, {**settings, "market": f"{settings['market']},{MARKET}"},
+                                environment), "market", "один рынок")
         numeric = [("target", "1", "диапазон"), ("depeg", "-0.1", "диапазон"),
                    ("epsilon", "0", "диапазон"), ("epsilon", "1", "диапазон"),
                    ("interval_minutes", "0", "диапазоне"),
