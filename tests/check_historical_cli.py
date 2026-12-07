@@ -52,6 +52,18 @@ def check(binary, root):
 
         journal = replay()
         header, *events = [json.loads(line) for line in journal.splitlines()]
+        for row in events:
+            if row["decision"]:
+                decision = row["decision"]
+                basis = row["risk_basis"]
+                assert decision["reason"] and basis["source"] == "decision"
+                assert basis["block"] == row["block"] and basis["action"] == decision["action"]
+                for key in ("ltv", "lower_ltv", "upper_ltv", "liquidation_probability"):
+                    assert isinstance(basis[key], (int, float)) and basis[key] == decision[key], (key, basis)
+                assert basis["estimated_costs"] == decision["estimated_costs"]
+                assert all(int(amount) >= 0 for amount in basis["estimated_costs"].values())
+            elif row["reason"]:
+                assert row["risk_basis"]["limits"]
         assert header["network"] == "ethereum" and header["dataset_version"] == "historical-morpho-v1"
         assert header["settings"]["twap_horizon_seconds"] == 10800
         assert header["settings"]["twap_paths"] == 200000 and header["settings"]["twap_seed"] == 0
