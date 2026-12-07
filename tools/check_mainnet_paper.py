@@ -5,6 +5,9 @@ from concurrent.futures import ThreadPoolExecutor
 import gzip
 import hashlib
 import json
+import os
+import shlex
+import sys
 import subprocess
 import tempfile
 from pathlib import Path
@@ -112,6 +115,33 @@ def verify(paper, replay, reference, recording):
           f'10/10 цен, долгов и стоимостей выхода; {len(events)} событий совпали при повторе.')
 
 
+def captured_source():
+    """Повтор HTTP-наблюдений через тот же диалог paper-режима, без внешней сети."""
+    from market_stream import Replay, records_from_stdin, reply_to_stdout
+    capture = Replay(Path(os.environ["DRE_ACCEPTANCE_RECORDING"]))
+    for request in records_from_stdin():
+        reply_to_stdout(capture.respond(["INIT"] if request[0] == "INIT" else request))
+
+
+def compare_original(original, current):
+    """Разрешены только введённые после сеанса пояснения и нулевая стоимость hold."""
+    assert len(original) == len(current)
+    for left, right in zip(original, current):
+        right = dict(right)
+        if "risk_basis" not in left:
+            right.pop("risk_basis", None)
+        if left["decision"] and left["decision"]["action"] == "hold":
+            before = dict(left["decision"])
+            after = dict(right["decision"])
+            if before["estimated_costs"] != after["estimated_costs"]:
+                assert all(int(v) == 0 for v in after["estimated_costs"].values())
+                before.pop("estimated_costs")
+                after.pop("estimated_costs")
+            left = {**left, "decision": before}
+            right["decision"] = after
+        assert left == right, (left["sequence"], [k for k in left if left[k] != right.get(k)])
+
+
 def verify_archived_binary(binary, recording, reference, journal):
     """Штатный CLI повторяет сохранённую доставку в пустом каталоге."""
     with tempfile.TemporaryDirectory() as work:
@@ -122,11 +152,26 @@ def verify_archived_binary(binary, recording, reference, journal):
                           f"recording={recording.resolve()}\njournal={replay}\n", encoding="utf-8")
         subprocess.run([str(binary.resolve()), "--config", str(config)], cwd=work, check=True,
                        stdout=subprocess.DEVNULL)
+        paper_copy = directory / "paper-copy.jsonl.gz"
+        config.write_text(f"mode=paper-trading\nmarket={MARKET_ID}\ncapital=100\ntarget=0.5\ndepeg=0.05\n"
+                          f"rpc=http://captured.invalid\njournal={paper_copy}\n", encoding="utf-8")
+        wrapper = directory / "python3"
+        wrapper.write_text("#!/bin/sh\nexec " + shlex.quote(sys.executable) + " -B " +
+                           shlex.quote(str(Path(__file__).resolve())) + " --captured-source\n")
+        wrapper.chmod(0o755)
+        env = {**os.environ, "PATH": str(directory) + os.pathsep + os.environ["PATH"],
+               "DRE_ACCEPTANCE_RECORDING": str(recording.resolve())}
+        subprocess.run([str(binary.resolve()), "--config", str(config)], cwd=work, check=True,
+                       stdout=subprocess.DEVNULL, env=env)
+        compare_original(read_journal(journal)[1], read_journal(paper_copy)[1])
         values = [json.loads(line) for line in reference.read_bytes().splitlines()]
-        verify(journal, replay, values, recording)
+        verify(paper_copy, replay, values, recording)
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--captured-source"]:
+        captured_source()
+        sys.exit(0)
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("recording", type=Path)
     parser.add_argument("--rpc", help="Второй провайдер для нового чтения десяти блоков")

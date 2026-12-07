@@ -78,3 +78,5 @@ set(PAPER_V1 ${PROJECT_SOURCE_DIR}/data/protocol_morpho/paper-26578486-v1)
 add_test(NAME Network.MainnetPaperArchive COMMAND ${Python3_EXECUTABLE} -B
     ${PROJECT_SOURCE_DIR}/tools/check_mainnet_paper.py ${PAPER_V1}/delivery.jsonl
     --reference ${PAPER_V1}/reference.jsonl --paper ${PAPER_V1}/journal.jsonl.gz --binary $<TARGET_FILE:defi-risk-engine>)
+add_test(NAME Network.DataQualityRecovery COMMAND ${Python3_EXECUTABLE} -B
+    ${CMAKE_CURRENT_SOURCE_DIR}/check_data_quality_cli.py $<TARGET_FILE:defi-risk-engine>)
