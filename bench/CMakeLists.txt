@@ -20,7 +20,7 @@ add_executable(risk_model_bench risk_model_bench.cpp)
 target_link_libraries(risk_model_bench PRIVATE defi_risk_core benchmark::benchmark_main)
 target_compile_options(risk_model_bench PRIVATE ${DRE_WARNINGS})
 
-foreach(program risk_model_acceptance risk_model_history)
+foreach(program risk_model_acceptance risk_model_history risk_model_full_bench)
     add_executable(${program} ${program}.cpp)
     target_link_libraries(${program} PRIVATE defi_risk_core)
     target_compile_options(${program} PRIVATE ${DRE_WARNINGS})

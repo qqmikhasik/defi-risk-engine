@@ -31,6 +31,30 @@ jobs:
       - name: Бенчмарк
         run: ./build/bench/morpho_position_bench
 
+  risk-profile:
+    name: Проверка точности и времени на одном процессоре
+    if: github.event_name == 'push' && startsWith(github.event.head_commit.message, 'perf:')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Подготовка измерений
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DDRE_WARNINGS_AS_ERRORS=ON
+          cmake --build build --target risk_model_acceptance risk_model_full_bench --parallel 2
+          python3 bench/risk_model_prepare_full.py build/nft01-input
+      - name: Измерения FR-RISK-07 и НФТ-01
+        run: |
+          uname -a
+          lscpu
+          c++ --version
+          sha256sum build/nft01-input/*.sqlite build/bench/risk_model_acceptance build/bench/risk_model_full_bench
+          cpu=$(python3 -c 'import os; print(min(os.sched_getaffinity(0)))')
+          echo "CPU affinity $cpu; Release; 200000 paths"
+          taskset -c "$cpu" ./build/bench/risk_model_acceptance | tee build/mc-acceptance.txt
+          taskset -c "$cpu" ./build/bench/risk_model_full_bench build/nft01-input/full-risk-v1.manifest | tee build/full-risk.csv
+
   docs:
     name: Документация
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
