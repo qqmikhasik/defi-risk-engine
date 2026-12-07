@@ -1,5 +1,5 @@
 /// @file
-/// @brief Прогноз TWAP и граница LTV по FR-RISK-07.
+/// @brief Прогноз TWAP и граница LTV по FR-RISK-07 и FR-RISK-13.
 
 #pragma once
 
@@ -85,6 +85,40 @@ private:
     std::vector<double> thresholds_;
 };
 
+/// @brief Действующий компонент гибридного оракула Ojo PT Feed.
+enum class HybridOracleComponent {
+    kTwap,            ///< TWAP Pendle (FEED_1).
+    kLinearDiscount,  ///< Линейный дисконт (FEED_2).
+};
+
+/// @brief Ответы и время обновления двух фидов на одном блоке (FR-RISK-13).
+struct HybridOracleSnapshot {
+    std::uint64_t twap_price;         ///< Целое значение первого фида в общей точности фидов.
+    std::uint64_t linear_price;       ///< Целое значение второго фида в той же точности.
+    std::int64_t twap_updated_at;     ///< Время обновления TWAP, Unix-секунды.
+    std::int64_t linear_updated_at;   ///< Время обновления линейного фида, Unix-секунды.
+};
+
+/// @brief Значение Ojo PT Feed на текущем блоке.
+struct HybridOraclePrice {
+    std::uint64_t price;               ///< Минимум ответов в исходных целых единицах.
+    HybridOracleComponent component;   ///< Действующий компонент. При равенстве побеждает FEED_1.
+};
+
+/// @brief Выбирает минимальный ответ с учётом проверки давности обоих фидов.
+/// @details В Ojo нулевое время обновления исключено из проверки давности.
+/// @throws std::invalid_argument если ответ нулевой, датирован будущим или обновлён более суток назад.
+HybridOraclePrice hybrid_oracle_price(const HybridOracleSnapshot& oracle, std::int64_t as_of);
+
+/// @brief Порог начального LTV для одного пути гибридного оракула.
+/// @details Аргументы цены выражены в одной единице. Минимумы включают начальный момент.
+/// @throws std::invalid_argument при недопустимых ценах или LLTV.
+double hybrid_liquidation_threshold(double lltv, double current_price,
+                                    double twap_minimum, double linear_minimum);
+
+/// @brief Результат прогноза по гибридному оракулу.
+struct HybridTwapRiskResult;
+
 /// @brief Рыночный прогноз. Один результат используется для любой позиции рынка.
 class TwapRiskResult {
     EmpiricalLiquidationRisk risk_;
@@ -103,6 +137,9 @@ private:
 
     friend TwapRiskResult estimate_twap_risk(const TwapRiskInput&, const TwapJumpModel&,
                                            const TwapRiskConfig&, std::uint64_t);
+    friend HybridTwapRiskResult estimate_hybrid_twap_risk(
+        const TwapRiskInput&, const TwapJumpModel&, const TwapRiskConfig&, std::uint64_t,
+        const HybridOracleSnapshot&, double);
 
 };
 
@@ -112,6 +149,20 @@ private:
 /// @throws std::invalid_argument если снимок или настройки непригодны.
 TwapRiskResult estimate_twap_risk(const TwapRiskInput& input, const TwapJumpModel& model,
                                 const TwapRiskConfig& config, std::uint64_t event_id);
+
+/// @brief Прогноз гибридного оракула и его ответ на текущем блоке.
+struct HybridTwapRiskResult {
+    TwapRiskResult risk;           ///< Распределение достижения LLTV и единая граница LTV.
+    HybridOraclePrice current;     ///< Текущая цена и действующий компонент.
+};
+
+/// @brief Моделирует минимум TWAP и линейного дисконта по FR-RISK-13.
+/// @details Дисконт неотрицателен, учётный актив имеет постоянную цену. Сценарии TWAP
+/// нормируются по наблюдённой цене TWAP. Каждая ветвь начинается от своего показания.
+/// @throws std::invalid_argument если снимок, параметры модели либо годовая ставка недопустимы.
+HybridTwapRiskResult estimate_hybrid_twap_risk(
+    const TwapRiskInput& input, const TwapJumpModel& model, const TwapRiskConfig& config,
+    std::uint64_t event_id, const HybridOracleSnapshot& oracle, double annual_linear_discount);
 
 /// @brief Средняя квантильная потеря на участке выбора окна.
 struct TwapWindowScore {

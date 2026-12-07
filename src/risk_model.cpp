@@ -1,5 +1,5 @@
 /// @file
-/// @brief Калибровка скачков, моделирование TWAP и граница LTV (FR-RISK-07).
+/// @brief Калибровка скачков, моделирование TWAP и граница LTV (FR-RISK-07, FR-RISK-13).
 
 #include "risk_model.hpp"
 
@@ -335,8 +335,56 @@ double TwapRiskResult::liquidation_probability(double initial_ltv) const {
     return risk_.liquidation_probability(initial_ltv);
 }
 
-TwapRiskResult estimate_twap_risk(const TwapRiskInput& input, const TwapJumpModel& model,
-                                const TwapRiskConfig& config, std::uint64_t event_id) {
+HybridOraclePrice hybrid_oracle_price(const HybridOracleSnapshot& oracle, std::int64_t as_of) {
+    const auto valid_time = [as_of](std::int64_t updated) {
+        return updated >= 0 && updated <= as_of
+            && (updated == 0 || as_of - updated <= kSecondsPerDay);
+    };
+    if (oracle.twap_price == 0 || oracle.linear_price == 0) {
+        throw std::invalid_argument("Фид гибридного оракула вернул нулевую цену");
+    }
+    if (!valid_time(oracle.twap_updated_at) || !valid_time(oracle.linear_updated_at)) {
+        throw std::invalid_argument("Недопустимое время обновления фида гибридного оракула");
+    }
+    if (oracle.twap_price <= oracle.linear_price) {
+        return {oracle.twap_price, HybridOracleComponent::kTwap};
+    }
+    return {oracle.linear_price, HybridOracleComponent::kLinearDiscount};
+}
+
+double hybrid_liquidation_threshold(double lltv, double current_price,
+                                    double twap_minimum, double linear_minimum) {
+    if (!(lltv > 0 && lltv < 1) || !(current_price > 0 && std::isfinite(current_price))
+        || !(twap_minimum >= 0 && std::isfinite(twap_minimum))
+        || !(linear_minimum >= 0 && std::isfinite(linear_minimum))) {
+        throw std::invalid_argument("Недопустимые цены прогноза гибридного оракула или LLTV");
+    }
+    // На каждом t обе цены не меньше своих минимумов. В момент, когда
+    // достигается меньший из двух минимумов, достигается и минимум гибрида.
+    const double minimum_price = std::min(twap_minimum, linear_minimum);
+    if (minimum_price > current_price) {
+        throw std::invalid_argument("Минимум гибридной цены должен учитывать начальный момент");
+    }
+    return lltv * (minimum_price / current_price);
+}
+
+namespace {
+
+struct HybridNormalization {
+    double twap_at_start;
+    double linear_at_start;
+    double hybrid_at_start;
+};
+
+struct SimulatedRisk {
+    std::vector<double> thresholds;
+    double q99;
+    double q999;
+};
+
+SimulatedRisk simulate_twap_risk(const TwapRiskInput& input, const TwapJumpModel& model,
+                                const TwapRiskConfig& config, std::uint64_t event_id,
+                                const std::optional<HybridNormalization>& hybrid) {
     if (input.twap_seconds <= 0 || input.as_of < input.twap_seconds || input.maturity < 0
         || !(input.lltv > 0 && input.lltv < 1) || config.paths == 0
         || config.horizon_seconds <= 0 || !(config.epsilon >= 0 && config.epsilon < 1)) {
@@ -360,15 +408,49 @@ TwapRiskResult estimate_twap_risk(const TwapRiskInput& input, const TwapJumpMode
     const double initial_discount = simulator.start_log_discount_seconds();
     for (std::size_t path = 0; path < config.paths; ++path) {
         const auto maxima = simulator.run(stream_for_path(market_stream, path));
-        const double threshold = input.lltv * std::exp(
+        const double twap_ratio = std::exp(
             (initial_discount - maxima.log_discount_seconds) / kSecondsPerYear);
+        // При фиксированной цене учётного актива и d >= 0 линейная цена
+        // 1 - d tau возрастает до погашения, а затем постоянна. Её минимум в t=0.
+        const double threshold = hybrid
+            ? hybrid_liquidation_threshold(input.lltv, hybrid->hybrid_at_start,
+                                           hybrid->twap_at_start * twap_ratio,
+                                           hybrid->linear_at_start)
+            : input.lltv * twap_ratio;
         thresholds.push_back(threshold);
         max_twap.push_back(maxima.twap);
     }
 
     const double q99 = empirical_quantile(max_twap, 99, 100);
     const double q999 = empirical_quantile(max_twap, 999, 1000);
+    return {std::move(thresholds), q99, q999};
+}
+
+}  // namespace
+
+TwapRiskResult estimate_twap_risk(const TwapRiskInput& input, const TwapJumpModel& model,
+                                const TwapRiskConfig& config, std::uint64_t event_id) {
+    auto [thresholds, q99, q999] = simulate_twap_risk(input, model, config, event_id, std::nullopt);
     return TwapRiskResult(std::move(thresholds), config.epsilon, q99, q999);
+}
+
+HybridTwapRiskResult estimate_hybrid_twap_risk(
+    const TwapRiskInput& input, const TwapJumpModel& model, const TwapRiskConfig& config,
+    std::uint64_t event_id, const HybridOracleSnapshot& oracle, double annual_linear_discount) {
+    const auto current = hybrid_oracle_price(oracle, input.as_of);
+    if (input.maturity < 0 || !(annual_linear_discount >= 0 && std::isfinite(annual_linear_discount))) {
+        throw std::invalid_argument("Недопустимые срок погашения или годовой линейный дисконт");
+    }
+    const double remaining = static_cast<double>(std::max(input.maturity - input.as_of, std::int64_t{0}));
+    if (annual_linear_discount * (remaining / kSecondsPerYear) >= 1) {
+        throw std::invalid_argument("Прогноз линейной цены требует положительной начальной цены");
+    }
+
+    const HybridNormalization normalization{
+        static_cast<double>(oracle.twap_price), static_cast<double>(oracle.linear_price),
+        static_cast<double>(current.price)};
+    auto [thresholds, q99, q999] = simulate_twap_risk(input, model, config, event_id, normalization);
+    return {TwapRiskResult(std::move(thresholds), config.epsilon, q99, q999), current};
 }
 
 namespace {

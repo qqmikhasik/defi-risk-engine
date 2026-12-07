@@ -1,10 +1,11 @@
 /// @file
-/// @brief Проверки калибровки, TWAP и границы LTV (FR-RISK-07).
+/// @brief Проверки калибровки, TWAP и границы LTV (FR-RISK-07, FR-RISK-13).
 
 #include "risk_model.hpp"
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <limits>
@@ -174,6 +175,86 @@ TEST(TwapRiskReference, MatchesArchivedBrownianFirstPassageWithoutTwap) {
         EXPECT_LE(risk.upper_ltv(epsilon - error), reference);
         EXPECT_LE(reference, risk.upper_ltv(epsilon + error));
     }
+}
+
+TEST(HybridOracle, SelectsTwapWhenItsPriceIsLower) {
+    const auto result = hybrid_oracle_price({96, 98, 100, 100}, 100);
+    EXPECT_EQ(result.price, 96U);
+    EXPECT_EQ(result.component, HybridOracleComponent::kTwap);
+}
+
+TEST(HybridOracle, SelectsLinearDiscountWhenItsPriceIsLower) {
+    const auto result = hybrid_oracle_price({99, 98, 100, 100}, 100);
+    EXPECT_EQ(result.price, 98U);
+    EXPECT_EQ(result.component, HybridOracleComponent::kLinearDiscount);
+}
+
+TEST(HybridOracle, RejectsStaleDataInEitherFeed) {
+    EXPECT_THROW(hybrid_oracle_price({99, 98, 99, 100}, 100 + 86'400), std::invalid_argument);
+    EXPECT_THROW(hybrid_oracle_price({99, 98, 100, 99}, 100 + 86'400), std::invalid_argument);
+    EXPECT_NO_THROW(hybrid_oracle_price({99, 98, 100, 100}, 100 + 86'400));
+    EXPECT_NO_THROW(hybrid_oracle_price({99, 98, 100, 0}, 100 + 86'400));
+}
+
+TEST(HybridOracle, UsesFeedOneOnExactTieAndKeepsOneUnitDifferences) {
+    constexpr std::uint64_t kPrice = 980'000'000'000'000'000ULL;
+    EXPECT_EQ(hybrid_oracle_price({kPrice, kPrice, 100, 100}, 100).component,
+              HybridOracleComponent::kTwap);
+    EXPECT_EQ(hybrid_oracle_price({kPrice + 1, kPrice, 100, 100}, 100).component,
+              HybridOracleComponent::kLinearDiscount);
+}
+
+TEST(HybridRisk, UsesInitialHybridPriceWhenTheActiveComponentChangesAlongThePath) {
+    constexpr double kSecondsPerYear = 365.0 * 24 * 3600;
+    constexpr std::array trades{RateTrade{0, 0.0}, RateTrade{3600, kSecondsPerYear / 3600}};
+    const auto model = calibrate_twap_jumps(trades, 3600, 7200);
+    const TwapRiskInput input{trades, 7200, 14400, 7200, 0.9};
+    const TwapRiskConfig config{.horizon_seconds = 7200, .paths = 10};
+    const auto result = estimate_hybrid_twap_risk(
+        input, model, config, 0, {99, 98, 7200, 7200}, 0.2);
+    EXPECT_EQ(result.current.component, HybridOracleComponent::kLinearDiscount);
+    // Через полчаса цена TWAP пересекает линейную и достигает своего минимума.
+    EXPECT_NEAR(result.risk.upper_ltv, 0.9 * (99.0 / 98.0) * std::exp(-0.125), 1e-14);
+}
+
+TEST(HybridRisk, MatchesIndependentPathwiseMinimumAndProbabilityOnGrid) {
+    constexpr std::array twap_paths{
+        std::array{0.99, 0.96, 0.99}, std::array{0.99, 0.97, 0.99},
+        std::array{0.99, 0.99, 0.992}};
+    constexpr std::array linear{0.98, 0.981, 0.982};
+    constexpr double kCurrent = 0.98;
+    constexpr double kLltv = 0.9;
+    constexpr double kEpsilon = 1.0 / 3.0;
+
+    std::vector<double> thresholds;
+    for (const auto& path : twap_paths) {
+        thresholds.push_back(hybrid_liquidation_threshold(
+            kLltv, kCurrent, *std::min_element(path.begin(), path.end()),
+            *std::min_element(linear.begin(), linear.end())));
+    }
+    const EmpiricalLiquidationRisk estimate(std::move(thresholds));
+    double expected_limit = 0;
+    double estimated_limit = 0;
+    for (const double initial : {0.88, 0.885, 0.89, 0.895, 0.9}) {
+        std::size_t liquidations = 0;
+        for (const auto& path : twap_paths) {
+            bool liquidated = false;
+            for (std::size_t step = 0; step < path.size(); ++step) {
+                const double ltv = initial * kCurrent / std::min(path[step], linear[step]);
+                liquidated = liquidated || ltv >= kLltv;
+            }
+            liquidations += liquidated;
+        }
+        const double expected_probability = static_cast<double>(liquidations) / twap_paths.size();
+        EXPECT_DOUBLE_EQ(estimate.liquidation_probability(initial), expected_probability);
+        if (expected_probability <= kEpsilon) {
+            expected_limit = initial;
+        }
+        if (initial <= estimate.upper_ltv(kEpsilon)) {
+            estimated_limit = initial;
+        }
+    }
+    EXPECT_DOUBLE_EQ(estimated_limit, expected_limit);
 }
 
 TEST(TwapRiskSchedule, RecalculatesOnFirstEventTradeAndHourBoundary) {
