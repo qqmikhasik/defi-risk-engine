@@ -91,11 +91,34 @@ public:
     }
 
     ~Process() {
+        if (child_ <= 0) return;
         ::shutdown(channel_, SHUT_WR);
-        ::close(channel_);
-        ::kill(child_, SIGTERM);
-        while (::waitpid(child_, nullptr, 0) < 0 && errno == EINTR) {
+        // При остановке между запросами источник сначала получает EOF и дописывает SHA-256.
+        for (int attempt = 0; attempt < 15; ++attempt) {
+            const auto done = ::waitpid(child_, nullptr, WNOHANG);
+            if (done == child_ || (done < 0 && errno == ECHILD)) {
+                ::close(channel_);
+                return;
+            }
+            ::poll(nullptr, 0, 20);
         }
+        ::kill(child_, SIGTERM);
+        ::close(channel_);
+        while (::waitpid(child_, nullptr, 0) < 0 && errno == EINTR) {}
+    }
+
+    void finish() {
+        // После ответа на последний запрос дочерний процесс ждёт строку или EOF.
+        // Дожидаемся закрытия файла записи до того, как CLI сообщит об успехе.
+        ::shutdown(channel_, SHUT_WR);
+        int status{};
+        pid_t done;
+        do { done = ::waitpid(child_, &status, 0); } while (done < 0 && errno == EINTR);
+        ::close(channel_);
+        channel_ = -1;
+        child_ = -1;
+        if (done < 0 || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
+            throw std::runtime_error("Источник Ethereum не подтвердил завершение записи");
     }
 
     Process(const Process&) = delete;
@@ -464,6 +487,8 @@ public:
         return HistoricalQuote{block(response, 1), UInt256(response[5]), UInt256(response[6])};
     }
 
+    void finish() { wire_.finish(); }
+
     void accept() {
         if (wire_.request({"ACCEPT"}, false) != std::vector<std::string>{"ACCEPTED"}) {
             throw std::runtime_error("Не удалось зафиксировать принятую запись Ethereum");
@@ -610,6 +635,7 @@ int run_market(const RunSettings& settings, bool replay) {
     context.provenance = source.version == kSyntheticPaperSource
         ? "synthetic_paper_fixture" : replay ? "recorded_delivery" : "ethereum_rpc";
     context.start_block = source.start;
+    if (initial.oracle_type == "pendle_pt_to_asset_twap") context.calibration_days = kCalibrationSeconds / 86400;
     context.dataset_version = source.version;
     context.dataset_sha256 = source.digest;
     context.opening_costs = initial.risk && settings.mode != "live" ? initial.risk->costs : Costs{};
@@ -714,6 +740,7 @@ int run_market(const RunSettings& settings, bool replay) {
             console.append(*last);
         }
     }
+    if (!stop_requested()) source.finish();
     const auto report = journal.finish();
     console.finish(report, engine.position());
     write_report(std::cout, report);

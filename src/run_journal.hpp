@@ -20,6 +20,7 @@ struct JournalContext {
     std::string dataset_version;           ///< Версия фиксированного набора.
     std::string dataset_sha256;            ///< SHA-256 фиксированного набора.
     std::string provenance;                ///< Источник рыночных данных и условия имитации.
+    std::optional<std::int64_t> calibration_days;  ///< Длина окна для модели TWAP этого рынка.
     BlockRef start_block;                  ///< Блок исходного снимка.
     Costs opening_costs;                  ///< Расходы на открытие виртуальной позиции.
     Position initial_position;            ///< Исходные балансы после открытия.

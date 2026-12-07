@@ -50,6 +50,7 @@ int run_backtest(const RunSettings& settings, bool step) {
     JournalContext context;
     context.network=data.meta("network"); context.dataset_version=data.version;
     context.provenance=data.meta("provenance");
+    if (source.uses_twap()) context.calibration_days=std::stoll(data.meta("calibration_days"));
     context.dataset_sha256=data.digest; context.start_block=start;
     context.opening_costs=observation->costs; context.initial_position=p;
     context.initial_oracle_value_of_collateral=collateral_value(p.collateral,observation->oracle);

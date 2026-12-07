@@ -4,6 +4,7 @@
 #include "run_journal.hpp"
 
 #include "run_settings.hpp"
+#include "risk_model.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -328,6 +329,14 @@ std::string encode_header(const RunSettings& settings, const JournalContext& con
     effective.add("epsilon", decimal(settings.epsilon));
     effective.add("depeg", settings.has_depeg ? decimal(settings.depeg) : "null");
     effective.add("interval_minutes", std::to_string(settings.interval_minutes));
+
+    if (context.calibration_days) {
+        const TwapRiskConfig model;
+        effective.add("twap_horizon_seconds", std::to_string(model.horizon_seconds));
+        effective.add("twap_paths", std::to_string(model.paths));
+        effective.add("twap_seed", std::to_string(model.seed));
+        effective.add("calibration_days", std::to_string(*context.calibration_days));
+    }
 
     JsonObject header;
     header.add("type", "\"header\"");

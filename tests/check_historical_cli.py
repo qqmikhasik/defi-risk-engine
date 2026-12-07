@@ -47,6 +47,9 @@ def check(binary, root):
         journal = replay()
         header, *events = [json.loads(line) for line in journal.splitlines()]
         assert header["network"] == "ethereum" and header["dataset_version"] == "historical-morpho-v1"
+        assert header["settings"]["twap_horizon_seconds"] == 10800
+        assert header["settings"]["twap_paths"] == 200000 and header["settings"]["twap_seed"] == 0
+        assert header["settings"]["calibration_days"] == 14
         assert header["provenance"] == "historical_simulated_execution"
         assert len(events) == len(snapshots) == 10
         initial = header["initial_position"]
