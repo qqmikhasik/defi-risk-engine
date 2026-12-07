@@ -42,7 +42,13 @@ def check(binary, root):
                                   capture_output=True, text=True, timeout=30)
             assert proc.returncode == 0, (proc.stdout, proc.stderr)
             assert "синтетические" in proc.stdout
-            return gzip.decompress((dest / "historical-decisions.jsonl.gz").read_bytes())
+            report = dest / "historical-report.txt"
+            report.write_text(proc.stdout, encoding="utf-8")
+            journal_path = dest / "historical-decisions.jsonl.gz"
+            checked = subprocess.run([sys.executable, "-B", str(root / "tools/check_report.py"),
+                                      str(journal_path), str(report)], capture_output=True, text=True, timeout=10)
+            assert checked.returncode == 0, (checked.stdout, checked.stderr)
+            return gzip.decompress(journal_path.read_bytes())
 
         journal = replay()
         header, *events = [json.loads(line) for line in journal.splitlines()]

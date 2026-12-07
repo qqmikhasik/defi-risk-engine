@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""FR-MODE-02/04. Реальный paper CLI записывает события локального узла, backtest их читает."""
+"""FR-MODE-02/04/06. Paper CLI записывает события локального узла, backtest их читает."""
 
 import gzip
 import hashlib
@@ -8,10 +8,12 @@ import json
 import os
 from pathlib import Path
 import shlex
+import signal
 import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 from paper_fixture_transport import CONTRACT, ENDPOINT, MARKET, PENDLE, QUOTE_SELECTORS, SNAPSHOT
 from market_stream import READ_METHODS, SYNTHETIC_PAPER_SOURCE
@@ -20,6 +22,7 @@ USDC = "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"
 COLLATERAL = "0x" + "cd" * 20
 SCALE = 10**36
 PRICE_QUARTERS = {100: 4, 101: 8, 102: 8, 103: 2}
+OPTIONS = f"market={MARKET}\ncapital=1000\ntarget=0.5\ndepeg=0.1\nrecording=paper.jsonl\n"
 
 
 def hash_at(number):
@@ -49,9 +52,12 @@ def observation(number):
 
 
 class FixtureNode(ThreadingHTTPServer):
-    def __init__(self):
+    def __init__(self, hold_after=None):
         super().__init__(("127.0.0.1", 0), FixtureHandler)
         self.head = 99
+        self.hold_after = hold_after
+        self.waiting_for_next = threading.Event()
+        self.release_next = threading.Event()
         self.methods = []
         self.quoted = []
         self.errors = []
@@ -63,6 +69,10 @@ class FixtureNode(ThreadingHTTPServer):
             return "0x1"
         if method == "eth_getBlockByNumber":
             if params[0] == "latest":
+                if self.head == self.hold_after:
+                    self.waiting_for_next.set()
+                    assert self.release_next.wait(25), "Ожидание следующего блока не освободили"
+                    return None
                 self.head = min(self.head + 1, 103)
                 return header(self.head)
             number = int(params[0], 16)
@@ -101,8 +111,10 @@ class FixtureHandler(BaseHTTPRequestHandler):
         try:
             assert self.path == ENDPOINT
             request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-            response = {"jsonrpc": "2.0", "id": request["id"],
-                        "result": self.server.reply(request["method"], request["params"])}
+            result = self.server.reply(request["method"], request["params"])
+            if result is None:
+                return  # Запрос следующего блока закрывается после выхода CLI.
+            response = {"jsonrpc": "2.0", "id": request["id"], "result": result}
         except (AssertionError, StopIteration, ValueError, TypeError, KeyError) as error:
             self.server.errors.append(repr(error))
             response = {"jsonrpc": "2.0", "id": 1,
@@ -144,18 +156,36 @@ def run_cli(binary, config, directory, environment=None):
     assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)
 
 
+def paper_config(dest, node):
+    url = f"http://127.0.0.1:{node.server_address[1]}{ENDPOINT}"
+    config = dest / "paper.conf"
+    config.write_text(f"mode=paper-trading\nrpc={url}\njournal=paper.jsonl.gz\n" + OPTIONS, encoding="utf-8")
+    return config
+
+
+def replay(binary, dest):
+    config = dest / "replay.conf"
+    config.write_text("mode=backtest\njournal=replay.jsonl.gz\n" + OPTIONS, encoding="utf-8")
+    run_cli(binary, config, dest)
+    return read_journal(dest / "replay.jsonl.gz")
+
+
+def verified_recording(path):
+    lines = path.read_bytes().splitlines(keepends=True)
+    assert json.loads(lines[0]) == {"schema": 1, "source": SYNTHETIC_PAPER_SOURCE}
+    payload = b"".join(lines[:-1])
+    digest = hashlib.sha256(payload).hexdigest()
+    assert json.loads(lines[-1]) == {"sha256": digest}
+    assert b"127.0.0.1" not in payload
+    return payload, digest
+
+
 def exercise(binary, root, dest):
-    options = f"market={MARKET}\ncapital=1000\ntarget=0.5\ndepeg=0.1\nrecording=paper.jsonl\n"
-    first_config = dest / "paper.conf"
-    second_config = dest / "replay.conf"
     with FixtureNode() as node:
         thread = threading.Thread(target=node.serve_forever)
         thread.start()
         try:
-            url = f"http://127.0.0.1:{node.server_address[1]}{ENDPOINT}"
-            first_config.write_text(
-                f"mode=paper-trading\nrpc={url}\njournal=paper.jsonl.gz\n" + options, encoding="utf-8")
-            run_cli(binary, first_config, dest, fixture_environment(root, dest))
+            run_cli(binary, paper_config(dest, node), dest, fixture_environment(root, dest))
         finally:
             node.shutdown()
             thread.join()
@@ -163,10 +193,8 @@ def exercise(binary, root, dest):
         assert "eth_getLogs" in node.methods and "eth_call" in node.methods
         assert (100, "usdc_to_base") in node.quoted and (102, "base_to_pt") in node.quoted
 
-    second_config.write_text("mode=backtest\njournal=replay.jsonl.gz\n" + options, encoding="utf-8")
-    run_cli(binary, second_config, dest)
     paper_header, *paper_events = read_journal(dest / "paper.jsonl.gz")
-    replay_header, *replay_events = read_journal(dest / "replay.jsonl.gz")
+    replay_header, *replay_events = replay(binary, dest)
     assert paper_header["network"] == replay_header["network"] == "synthetic"
     assert paper_header["provenance"] == replay_header["provenance"] == "synthetic_paper_fixture"
     assert paper_header["dataset_version"] == replay_header["dataset_version"] == SYNTHETIC_PAPER_SOURCE
@@ -174,12 +202,8 @@ def exercise(binary, root, dest):
         assert paper_header[field] == replay_header[field]
     assert any(int(cost) > 0 for cost in paper_header["opening_costs"].values())
 
-    lines = (dest / "paper.jsonl").read_bytes().splitlines(keepends=True)
-    assert json.loads(lines[0]) == {"schema": 1, "source": SYNTHETIC_PAPER_SOURCE}
-    digest = hashlib.sha256(b"".join(lines[:-1])).hexdigest()
-    assert json.loads(lines[-1]) == {"sha256": digest}
+    _, digest = verified_recording(dest / "paper.jsonl")
     assert replay_header["dataset_sha256"] == digest
-    assert all(b"127.0.0.1" not in line for line in lines)
     assert [event["log_index"] for event in paper_events if event["kind"] == "log"] == [8, 7]
     decisions = [event for event in paper_events if event["kind"] == "end_block"]
     assert [event["block"]["number"] for event in decisions] == [101, 102, 103]
@@ -190,8 +214,65 @@ def exercise(binary, root, dest):
     assert not decisions[2]["position"]["open"]
     assert any(op["kind"] == "liquidation" for op in decisions[2]["operations"])
     assert paper_events == replay_events
+    return paper_header, paper_events
+
+
+def exercise_signal(binary, root, dest, signum, baseline_header, baseline_events):
+    dest.mkdir()
+    recording = dest / "paper.jsonl"
+    with FixtureNode(hold_after=101) as node:
+        thread = threading.Thread(target=node.serve_forever)
+        thread.start()
+        try:
+            config = paper_config(dest, node)
+            with subprocess.Popen([str(binary), "--config", str(config)], cwd=dest,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, encoding="utf-8",
+                                  env=fixture_environment(root, dest), start_new_session=True) as proc:
+                completed = False
+                try:
+                    assert node.waiting_for_next.wait(10), (signum, proc.poll(), node.errors)
+                    accepted = recording.read_bytes()
+                    requests = [json.loads(line)[0] for line in accepted.splitlines()[1:]]
+                    assert requests.count(["NEXT"]) == 3
+                    sent_at = time.monotonic()
+                    proc.send_signal(signum)
+                    output, errors = proc.communicate(timeout=10)
+                    elapsed = time.monotonic() - sent_at
+                    completed = True
+                    assert proc.returncode == 0 and elapsed <= 10, (signum, elapsed, output, errors)
+                    assert "Итоговое состояние." in output
+                finally:
+                    if not completed:
+                        try:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+        finally:
+            node.release_next.set()
+            node.shutdown()
+            thread.join()
+        assert not node.errors, node.errors
+
+    payload, digest = verified_recording(recording)
+    assert payload == accepted
+    header, *events = read_journal(dest / "paper.jsonl.gz")
+    assert header == baseline_header
+    assert events == baseline_events[:3]
+    assert events[-1]["block"]["number"] == 101 and events[-1]["position"]["open"]
+    assert events[-1]["pending_order"]
+    replay_header, *replay_events = replay(binary, dest)
+    assert replay_header["dataset_sha256"] == digest
+    assert replay_events[:len(events)] == events
+    # В backtest естественный EOF может добавить служебную запись об оставшемся приказе.
+    remaining = replay_events[len(events):]
+    assert len(remaining) <= 1
+    assert all(row["status"] == "stream_ended" for row in remaining)
 
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as scratch:
-        exercise(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve(), Path(scratch))
+        binary, root = (Path(arg).resolve() for arg in sys.argv[1:])
+        base = Path(scratch)
+        header, events = exercise(binary, root, base)
+        for stop in (signal.SIGINT, signal.SIGTERM):
+            exercise_signal(binary, root, base / stop.name, stop, header, events)
