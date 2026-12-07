@@ -59,8 +59,8 @@ int run_backtest(const RunSettings& settings, bool step) {
     console.legend();
     if (context.provenance == "historical_simulated_execution")
         std::cout << "Блоки Ethereum. Открытие, расходы и недостающие котировки синтетические.\n";
-    if (source.uses_twap()) std::cout << "Фактор риска: implied rate Pendle.\n";
-    else std::cout << "Фактор риска: рост долга и depeg. Верхняя граница LTV по сценарию:\n";
+    console.morpho_risk_factor(source.uses_twap());
+    if (!source.uses_twap()) std::cout << "Верхняя граница LTV по сценарию:\n";
     if (!source.uses_twap()) for (double x : {.01,.02,.05,.10})
         std::cout << "depeg=" << x << " L_U=" << linear_upper_ltv(std::stod(observation->lltv_wad.str())/1e18,
             x,borrow_growth(observation->stress_rate,observation->switch_seconds)) << '\n';

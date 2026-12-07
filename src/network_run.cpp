@@ -685,6 +685,9 @@ int run_market(const RunSettings& settings, bool replay) {
     if (initial.hybrid) {
         std::cout << "Оракул Ojo на блоке " << source.start.number << " использует "
                   << initial.active_component() << ".\n";
+        std::cout << "Факторы риска Ojo: implied rate Pendle и ставка линейного дисконта.\n";
+    } else {
+        console.morpho_risk_factor(initial.uses_twap());
     }
     source.accept();
 

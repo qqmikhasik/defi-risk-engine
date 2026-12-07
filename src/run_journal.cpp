@@ -689,6 +689,10 @@ void ConsoleOutput::legend() const {
     }
 }
 
+void ConsoleOutput::morpho_risk_factor(bool uses_twap) const {
+    output_ << (uses_twap ? "Фактор риска: implied rate Pendle.\n" : "Фактор риска: рост долга и depeg.\n");
+}
+
 void ConsoleOutput::append(const EventResult& result) {
     const auto& block = result.event.block;
     if (warning(result)) {

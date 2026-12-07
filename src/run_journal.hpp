@@ -75,6 +75,9 @@ public:
     /// @brief Объясняет отображаемые в консоли величины.
     void legend() const;
 
+    /// @brief Называет главный фактор риска для TWAP или линейного дисконта Morpho (FR-RISK-06/К2).
+    void morpho_risk_factor(bool uses_twap) const;
+
     /// @brief Выводит предупреждения, действия и периодические строки состояния.
     void append(const EventResult& result);
 

@@ -144,6 +144,7 @@ def verify(binary, directory):
                             env=fixture_environment(directory), capture_output=True,
                             encoding="utf-8", timeout=30, check=False)
     assert result.returncode == 0, (result.stdout, result.stderr)
+    assert "Фактор риска: implied rate Pendle." in result.stdout.splitlines()
     with gzip.open(directory / "decisions.jsonl.gz", "rt", encoding="utf-8") as journal:
         header, interruption, *events = map(json.loads, journal)
     assert header["settings"]["mode"] == "live" and header["settings"]["account"] == first["account"]
