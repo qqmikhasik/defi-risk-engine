@@ -169,13 +169,37 @@ def discount_upper(lt_bps, rate_wad, step_wad, seconds):
     return lt_bps * WAD * max(0, base - step_wad * seconds) // (BPS * base)
 
 
-def print_row(row, mode):
+def trading_fields(row, synthetic):
+    market = row.get("execution")
+    if market is None:
+        return ["-"]
+    names = ("borrow_index", "supply_index", "borrow_apr", "pt_yield", "rebalance_cost",
+             "protocol_fee", "gas", "slippage", "redemption_num", "redemption_den")
+    fields = [market[k] for k in names]
+    legs = ("pt_to_base", "base_to_usdc", "usdc_to_base", "base_to_pt", "redeem_pt")
+    quotes = market["quotes"]
+    if len(quotes) > 1024:
+        raise ValueError("слишком много котировок Aave в блоке")
+    fields.append(len(quotes))
+    for q in quotes:
+        rate = q["kind"] == "synthetic_rate"
+        if ((rate and not synthetic) or q["kind"] not in ("exact", "synthetic_rate")
+                or q["amount_in"] <= 0 or q["amount_out"] < 0):
+            raise ValueError("непригодная котировка Aave")
+        fields.extend((legs.index(q["leg"]), int(rate), q["amount_in"], q["amount_out"]))
+    return fields
+
+
+def print_row(row, mode, synthetic=False):
     result = evaluate(row, mode)
     fields = [row["number"], hex_input(row["hash"], 32), hex_input(row["parent"], 32), row["timestamp"],
               hex_input(row["implementation"], 20), row["revision"], row["collateral"], row["debt"], *result]
     rate = row.get("discount_rate_wad")
     bound = discount_upper(result[1], rate, WAD // 100, max(0, row["maturity"] - row["timestamp"])) if rate is not None else "-"
     fields.extend([rate if rate is not None else "-", bound, row.get("discount_updates", 0)])
+    fields.extend(row[k] for k in ("pt_price", "usdc_price", "pt_unit", "debt_unit", "bonus_bps"))
+    fields.append(row.get("maturity", 0))
+    fields.extend(trading_fields(row, synthetic))
     print(*fields, sep="\t", flush=True)
 
 
@@ -252,9 +276,12 @@ def main():
                 count += 1
             if not count or digest.hexdigest() != meta["sha256"]:
                 raise ValueError("изменён набор Aave или он пуст")
-            print("META", meta["version"], meta["sha256"], sep="\t", flush=True)
+            provenance = meta.get("provenance", "fixed_aave_snapshot")
+            if provenance not in ("synthetic_aave", "fixed_aave_snapshot"):
+                raise ValueError("неизвестное происхождение данных Aave")
+            print("META", meta["version"], meta["sha256"], provenance, sep="\t", flush=True)
             for (record,) in db.execute("SELECT snapshot FROM aave_blocks ORDER BY number"):
-                print_row(json.loads(record), args.mode)
+                print_row(json.loads(record), args.mode, meta.get("provenance") == "synthetic_aave")
         return
     if args.mode == "paper-trading":
         raise ValueError("нет проверенных котировок и расходов для открытия виртуальной позиции Aave")

@@ -62,9 +62,10 @@ class AaveTest(unittest.TestCase):
                 result = subprocess.run(command, check=True, capture_output=True, text=True)
                 lines = [line.split("\t") for line in result.stdout.splitlines()]
                 self.assertEqual(lines[0][0:2], ["META", "synthetic-aave-k3"])
-                self.assertEqual([len(line) for line in lines[1:]], [19] * 6)
+                self.assertEqual(len({len(line) for line in lines[1:]}), 1)
+                self.assertTrue(all(len(line) > 25 for line in lines[1:]))
                 self.assertEqual([r[13] for r in lines[1:]], ["none"] * 4 + ["warn" if mode == "live" else "assumed_full"] * 2)
-                self.assertEqual(lines[4][-2:], [str(9*WAD*975//(10*980)), "1"])
+                self.assertEqual(lines[4][17:19], [str(9*WAD*975//(10*980)), "1"])
 
     def test_disconnect_backfill_and_same_height_reorganization(self):
         from unittest.mock import patch

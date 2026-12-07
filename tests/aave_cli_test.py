@@ -11,7 +11,17 @@ import tempfile
 from aave_source_test import KNOWN, WAD, position
 
 
-def create_fixture(folder):
+def execution(buy_numerator=1, buy_denominator=1):
+    def rate(leg, amount_in, amount_out):
+        return dict(kind="synthetic_rate", leg=leg, amount_in=amount_in, amount_out=amount_out)
+    return dict(borrow_index=10**27, supply_index=10**27, borrow_apr=0, pt_yield=0,
+                rebalance_cost=0, protocol_fee=0, gas=0, slippage=0,
+                redemption_num=1, redemption_den=1,
+                quotes=[rate("usdc_to_base",1,10**12),rate("base_to_pt",buy_denominator,buy_numerator),
+                        rate("pt_to_base",10,8),rate("base_to_usdc",10**12,1),rate("redeem_pt",1,1)])
+
+
+def create_fixture(folder, transform=None):
     market = "0x" + "12" * 20
     records = []
     for index, percent in enumerate((101, 101, 101, 100, 99, 98), 1):
@@ -23,6 +33,8 @@ def create_fixture(folder):
                    pt_price=price, account_hf=percent * WAD // 100, account_collateral=100 * price,
                    discount_rate_wad=(4 if index >= 4 else 3) * WAD // 100,
                    maturity=31536000 // 2 + 48, discount_updates=int(index == 4))
+        row["execution"] = execution(100, 101)
+        if transform: transform(row, index)
         records.append(json.dumps(row, sort_keys=True, separators=(",", ":")))
     digest = hashlib.sha256("".join(r + "\n" for r in records).encode()).hexdigest()
     path = folder / "aave.sqlite"
@@ -30,7 +42,7 @@ def create_fixture(folder):
         db.execute("CREATE TABLE aave_meta(name TEXT PRIMARY KEY,value TEXT NOT NULL)")
         db.execute("CREATE TABLE aave_blocks(number INTEGER PRIMARY KEY,snapshot TEXT NOT NULL)")
         db.executemany("INSERT INTO aave_meta VALUES (?,?)", (("market",market),("chain_id","1"),
-                       ("version","synthetic-aave-k3"),("sha256",digest)))
+                       ("version","synthetic-aave-k3"),("provenance","synthetic_aave"),("sha256",digest)))
         db.executemany("INSERT INTO aave_blocks VALUES (?,?)", enumerate(records, 1))
     db.close()
     return market, path
@@ -44,7 +56,7 @@ def check(binary, folder, market, dataset, mode):
         lines += ["dataset=" + str(dataset)]
     else:
         lines += ["recording=" + str(dataset), "rpc=https://example.invalid/"]
-    lines += ["account=" + "0x" + "55"*20] if mode == "live" else ["capital=100"]
+    lines += ["account=" + "0x" + "55"*20] if mode == "live" else ["capital=11", "target=0.8910891089108911"]
     cfg.write_text("\n".join(lines) + "\n", encoding="utf-8")
     proc = subprocess.run([str(binary), "--config", str(cfg)], capture_output=True, text=True, timeout=30)
     assert proc.returncode == 0, (proc.stdout, proc.stderr)
@@ -62,6 +74,11 @@ def check(binary, folder, market, dataset, mode):
     assert not records[3]["operations"], records[3]
     report = json.loads(proc.stdout.splitlines()[-1])
     assert report["liquidations"] == int(not live)
+    assert report["final_equity_usdc"] is not None
+    if not live:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+        from check_report import calculate_report, parse_journal, verify
+        verify(calculate_report(*parse_journal(journal)), report)
     if live:
         assert all(r["position"]["open"] and not r["operations"] for r in records)
         assert "Предупреждение Aave: HF < 1" in records[4]["reason"] and records[5]["position"]["open"]
@@ -71,9 +88,82 @@ def check(binary, folder, market, dataset, mode):
         assert not result["position"]["open"] and result["position"]["collateral_pt"] == result["position"]["debt_usdc"] == "0"
 
 
+def virtual_case(binary, folder, transform, capital, target, mode="backtest"):
+    folder.mkdir()
+    market, db = create_fixture(folder, transform)
+    journal = folder / "result.gz"
+    inputs = f"dataset={db}" if mode == "backtest" else f"recording={db}\nrpc=https://example.invalid/"
+    cfg = folder / "run.conf"
+    cfg.write_text(f"mode={mode}\nmarket=aave-v3:{market}\ncapital={capital}\ntarget={target}\n"
+                   f"{inputs}\njournal={journal}\n", encoding="utf-8")
+    result = subprocess.run([binary, "--config", cfg], capture_output=True, text=True, timeout=30)
+    return result, journal
+
+
+def verify_virtual(binary, folder):
+    from fractions import Fraction
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+    from check_report import calculate_report, parse_journal, verify
+
+    def stable(row, i):
+        row.update(pt_price=10**8, maturity=31536000, execution=execution(),
+                   implementation=KNOWN[12], revision=12, timestamp=i*86400)
+        row["execution"].update(gas=100000, protocol_fee=20000, slippage=10000)
+
+    for mode in ("backtest", "paper-trading"):
+        for capital, target in ((100, .5), (1000, .8)):
+            result, logfile = virtual_case(binary, folder/f"{mode}-{capital}", stable, capital, target, mode)
+            assert result.returncode == 0, result.stderr
+            header, events = parse_journal(logfile)
+            balance = header["initial_position"]
+            debt, value = int(balance["debt_usdc"]), int(header["initial_oracle_collateral_usdc"])
+            assert abs(debt/value-target) <= .001
+            assert value-debt == capital*10**6-120000 and header["provenance"] == "synthetic_aave"
+            assert len(events)==6 and all(e["decision"]["action"] == "hold" for e in events)
+            assert all(e["decision"]["reason"] and e["decision"]["hold_to_maturity_usdc"] is not None for e in events)
+            report = json.loads(result.stdout.splitlines()[-1])
+            assert report["final_equity_usdc"] == str(value-debt) and report["annual_return"] is not None
+            verify(calculate_report(header, events), report)
+
+        for debt in (9200, 9500):
+            def liquidating(row, i):
+                stable(row, i)
+                row.update(lt_bps=9000, bonus_bps=10500, pt_price=2*debt*10000 if i == 1 else 100000000,
+                           execution=execution(10000,2*debt))
+            result, logfile = virtual_case(binary, folder/f"liquidation-{mode}-{debt}", liquidating,
+                                           debt, .5, mode)
+            assert result.returncode == 0, result.stderr
+            _, events = parse_journal(logfile)
+            op, = events[1]["operations"]
+            assert op["kind"] == "liquidation", op
+            remaining = 0 if debt==9500 else 4600
+            seized = 9975 if debt==9500 else 4830
+            assert int(op["after"]["debt_usdc"]) == remaining*10**6
+            assert int(op["before"]["collateral_pt"])-int(op["after"]["collateral_pt"]) == seized*10**18
+            if remaining:
+                p = events[2]["position"]
+                assert int(p["debt_usdc"])==remaining*10**6 and int(p["collateral_pt"])==(10000-seized)*10**18
+                assert abs(events[2]["observed_risk"]["health_factor"] - float(Fraction(5170*9,4600*10)))<1e-12
+            else:
+                assert len(events)==2 and not op["after"]["open"] and events[-1]["decision"] is None
+
+    def expired(row, i):
+        stable(row,i)
+        row["maturity"] = row["timestamp"]
+    def missing(row, i):
+        stable(row,i)
+        del row["execution"]
+    for change, word in ((expired, "срок"), (missing, "расходы")):
+        result, logfile = virtual_case(binary, folder/word, change, 100, .5)
+        assert result.returncode != 0 and word in result.stderr and not logfile.exists()
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         market, dataset = create_fixture(folder)
         for mode in ("backtest", "paper-trading", "live"):
             check(Path(sys.argv[1]).resolve(), folder, market, dataset, mode)
+        verify_virtual(Path(sys.argv[1]).resolve(), folder)
+        from aave_upgrade_history_test import position_history
+        position_history(sys.argv[1])
