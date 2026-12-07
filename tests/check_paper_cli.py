@@ -220,6 +220,8 @@ def exercise(binary, root, dest):
 class RedemptionNode(FixtureNode):
     """FR-POS-11/К2. 100 PT дают 80 sUSDe, их продажа даёт 99 USDC."""
 
+    expiry_block = 101
+
     def __init__(self):
         super().__init__()
         self.volumes = []
@@ -232,20 +234,47 @@ class RedemptionNode(FixtureNode):
         number = int(params[1]["blockHash"], 16)
         payload = params[0]["data"]
         if payload == SNAPSHOT:
-            return dict(observation(number), oracle_price=str(SCALE), base_price=str(SCALE),
-                        expiry=101*12, redemption_num="4", redemption_den="5",
+            return dict(observation(number), oracle_price=str(self.price(number)), base_price=str(self.price(number)),
+                        expiry=self.expiry_block*12, redemption_num="4", redemption_den="5",
                         borrow_rate_wad="0", gas_usdc=str(1_000_000 if number >= 101 else 0),
                         protocol_fee_usdc="0")
         leg = next(name for name, selector in QUOTE_SELECTORS.items() if selector == payload[:10])
         volume = int(payload[10:], 16)
         self.volumes.append((number, leg, volume))
+        return [str(self.quote(number, leg, volume)), "-", "0"]
+
+    def price(self, number):
+        return SCALE
+
+    def quote(self, number, leg, volume):
         if leg == "redeem_pt":
             assert number == 101 and volume == 100_000_000
-            return [str(volume * 4 // 5), "-", "0"]
+            return volume * 4 // 5
         if leg == "base_to_usdc" and number == 101:
             assert volume == 80_000_000
-            return ["99000000", "-", "0"]
-        return [str(volume), "-", "0"]
+            return 99_000_000
+        return volume
+
+
+class ReductionNode(RedemptionNode):
+    """FR-RISK-16 и FR-EXEC-02. Depeg резервного источника, продажа PT на N+1."""
+
+    expiry_block = 103
+
+    def reply(self, method, params):
+        result = super().reply(method, params)
+        if method == "eth_call" and params[0]["data"] == SNAPSHOT and params[1]["blockHash"] == hash_at(101):
+            result.update(oracle_price=str(SCALE), base_price=str(SCALE),
+                          reserve_price=str(SCALE * 4 // 5), switch_at=101*12+57600)
+        return result
+
+    def price(self, number):
+        return SCALE if number == 100 else SCALE * 4 // 5
+
+    def quote(self, number, leg, volume):
+        if leg == "pt_to_base":
+            return volume * self.price(number) // SCALE
+        return volume * 4 // 5 if leg == "redeem_pt" else volume
 
 
 def exercise_redemption(binary, root, dest):
@@ -276,6 +305,46 @@ def exercise_redemption(binary, root, dest):
     assert redemption["costs"]["gas_usdc"] == "1000000"
     assert redemption["costs"]["protocol_fee_usdc"] == "0"
     assert first["position"]["cash_usdc"] == "38000000" and not first["position"]["open"]
+
+
+def exercise_reduction(binary, root, dest):
+    dest.mkdir()
+    options = f"market={MARKET}\ncapital=40\ntarget=.6\ndepeg=.1\nrecording=paper.jsonl\n"
+    with ReductionNode() as node:
+        thread = threading.Thread(target=node.serve_forever)
+        thread.start()
+        try:
+            run_cli(binary, paper_config(dest, node, options), dest, fixture_environment(root, dest))
+        finally:
+            node.shutdown()
+            thread.join()
+        assert not node.errors, node.errors
+    _, *paper = read_journal(dest / "paper.jsonl.gz")
+    _, *backtest = replay(binary, dest, options)
+    assert paper == backtest
+    for rows in (paper, backtest):
+        assert [r["block"]["number"] for r in rows] == [101, 102, 103]
+        order = rows[0]["created_order"]
+        assert order["action"] == "reduce_leverage" and not rows[0]["operations"]
+        decision = rows[0]["decision"]
+        assert decision["ltv"] == .6 and decision["reserve_ltv"] == .75
+        assert decision["ltv"] < decision["upper_ltv"] < decision["reserve_ltv"]
+        assert decision["switch_seconds_left"] == 57600 and "резервной цене" in decision["reason"]
+        # Минимальная продажа проверяется в единицах токена с округлением вниз.
+        sold = int(order["collateral_amount_pt"])
+        def feasible(sale):
+            available = sale * 4 // 5 - 1_000_000
+            remaining_value = (100_000_000 - sale) * 4 // 5
+            return 5 * (60_000_000 - available) <= 3 * remaining_value
+        assert feasible(sold) and not feasible(sold - 1)
+        repaid = 60_000_000 - (3 * ((100_000_000 - sold) * 4 // 5) // 5)
+        assert int(order["debt_amount_usdc"]) == repaid
+        matches = [(r["block"]["number"], op) for r in rows for op in r["operations"]
+                   if op["order"] == order]
+        (block, fill), = matches
+        assert block == 102 and fill["kind"] == "executed"
+        assert int(rows[1]["position"]["debt_usdc"]) == 60_000_000 - repaid
+        assert rows[1]["created_order"] is None
 
 
 def exercise_signal(binary, root, dest, signum, baseline_header, baseline_events):
@@ -336,5 +405,6 @@ if __name__ == "__main__":
         base = Path(scratch)
         baseline_header, baseline_events = exercise(binary, root, base)
         exercise_redemption(binary, root, base / "redemption")
+        exercise_reduction(binary, root, base / "reduction")
         for stop in (signal.SIGINT, signal.SIGTERM):
             exercise_signal(binary, root, base / stop.name, stop, baseline_header, baseline_events)

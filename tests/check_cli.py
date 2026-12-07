@@ -35,22 +35,27 @@ def wait_line(proc, needle):
             if not part: raise AssertionError(f"Раннее завершение: {data!r}")
             data.extend(part)
 
+def run_control_variant(dest, version, prepare):
+    for name in ("control.conf", "control-v1.sqlite"):
+        shutil.copy(example / name, dest / name)
+    path = dest / "control-v1.sqlite"
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE metadata SET value=? WHERE key='version'", (version,))
+        prepare(db)
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    (dest / "control-v1.manifest").write_text(
+        f"schema=1\nversion={version}\nfile={path.name}\nsha256={digest}\n")
+    result = run(dest)
+    with gzip.open(dest / "decisions.jsonl.gz", "rt", encoding="utf-8") as journal:
+        return list(map(json.loads, journal)), result
+
+
 def check_carry_deficit():
     # FR-DEC-01/04. История control-v1, год до погашения, 40% годовых по долгу.
     with tempfile.TemporaryDirectory() as tmp:
-        dest = Path(tmp)
-        for name in ("control.conf", "control-v1.sqlite"):
-            shutil.copy(example / name, dest / name)
-        path = dest / "control-v1.sqlite"
-        with sqlite3.connect(path) as db:
-            db.execute("UPDATE metadata SET value='carry-deficit-v1' WHERE key='version'")
+        def prepare(db):
             db.execute("UPDATE observations SET debt_rate=?, borrow_apr=0.4", (0.4/(365*86400),))
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
-        (dest / "control-v1.manifest").write_text(
-            f"schema=1\nversion=carry-deficit-v1\nfile={path.name}\nsha256={digest}\n")
-        run(dest)
-        with gzip.open(dest / "decisions.jsonl.gz", "rt", encoding="utf-8") as journal:
-            _, first, second, *_ = map(json.loads, journal)
+        (_, first, second, *_), _ = run_control_variant(Path(tmp), "carry-deficit-v1", prepare)
         decision = first["decision"]
         # 4 000 USDC × (1 + 0,4 + 0,4²/2 + 0,4³/6), долг округляется вверх.
         assert (decision["early_exit_usdc"], decision["hold_to_maturity_usdc"]) == (
@@ -61,6 +66,30 @@ def check_carry_deficit():
         assert not second["position"]["open"] and second["position"]["cash_usdc"] == "1000000000"
 
 check_carry_deficit()
+
+def check_reserve_timer():
+    # FR-RISK-16/К1. В момент решения основной LTV ниже L_U, резервный уже выше.
+    def prepare(db):
+        db.execute("CREATE TABLE oracle_switch(hash TEXT PRIMARY KEY, reserve_price TEXT, switch_at INTEGER)")
+        db.execute("INSERT INTO oracle_switch SELECT hash, ?, timestamp+57600 FROM blocks WHERE number=100",
+                   (str(9 * 10**35),))
+    with tempfile.TemporaryDirectory() as tmp:
+        (_, first, second, *_), run_result = run_control_variant(Path(tmp), "reserve-timer-v1", prepare)
+    d = first["decision"]
+    assert d["action"] == "reduce_leverage" and d["ltv"] < d["upper_ltv"] < d["reserve_ltv"]
+    assert abs(d["reserve_ltv"] - 8/9) < 1e-15 and d["switch_seconds_left"] == 57600
+    assert "резервной цене" in d["reason"] and d["reason"] in run_result.stdout
+    before = first["position"]
+    pt, debt = int(before["collateral_pt"]), int(before["debt_usdc"])
+    sold, repaid = int(d["collateral_amount_pt"]), int(d["debt_amount_usdc"])
+    assert repaid <= sold
+    assert 5 * (debt - repaid) <= 4 * (pt - sold)
+    assert 5 * (debt - repaid) <= 4 * ((pt - sold) * 9 // 10)
+    # При курсе обмена 1:1 даже вся выручка от продажи на одну единицу меньше не даёт цели.
+    assert 5 * (debt - (sold - 1)) > 4 * ((pt - (sold - 1)) * 9 // 10)
+    assert second["operations"][0]["order"] == first["created_order"]
+
+check_reserve_timer()
 
 with tempfile.TemporaryDirectory() as tmp:
     dest=Path(tmp)

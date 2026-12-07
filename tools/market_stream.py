@@ -451,6 +451,7 @@ TWAP_FIELDS = ("oracle", "twap_cumulative_before", "twap_cumulative_now", "twap_
 
 def wire_event(event):
     log = event.log or {}
+    snapshot = event.observation or {}
     implied_rate = None
     topics = log.get("topics", [])
     if len(topics) == 2 and topics[0].lower() == UPDATE_IMPLIED_RATE:
@@ -458,9 +459,11 @@ def wire_event(event):
     return ["EVENT", event.kind, *header_fields(event.header), event.issue, field(event.ancestor or None),
             field(event.index), field(event.parent_timestamp), field(log.get("address")),
             ",".join(log.get("topics", [])) or MISSING, field(log.get("data")),
-            *(field((event.observation or {}).get(key)) for key in OBSERVATION_FIELDS),
+            *(field(snapshot.get(key)) for key in OBSERVATION_FIELDS),
             field(implied_rate),
-            *(field((event.observation or {}).get(key)) for key in TWAP_FIELDS)]
+            *(field(snapshot.get(key)) for key in TWAP_FIELDS),
+            *([field(snapshot.get("reserve_price")), field(snapshot["switch_at"])]
+              if snapshot.get("switch_at") is not None else [])]
 
 
 def records_from_stdin():
