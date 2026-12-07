@@ -1,5 +1,5 @@
 """FR-RISK-01/02/04/16. Цепочка MetaOracleDeviationTimelock PT-sUSDe-5FEB2026."""
-from protocol_snapshot import address
+from protocol_snapshot import UnsupportedOracle, address
 
 ROOT_SHA = "9ffa898fbb7a84bc0753120c6020f933c6ef49e013adc259957a7bb68f159a57"
 PRIMARY_SHA = "bc389728c9e034e9c950a76b6fdb535627d0a7df829597c62e186991cd57eea7"
@@ -8,18 +8,19 @@ TWAP_SHA = "70bddaad7480ad8361725c6c7cb4f85678cc7ca6eb46eda0c3fc32173340981f"
 
 
 def read_inputs(out, call, code_hash):
-    """Получает источники и таймеры в блоке снимка. Прогноз определён для основной ветви TWAP."""
+    """Получает источники и таймеры в блоке снимка. Проверяет обе цены до выбора активной ветви."""
     root = out["oracle"]
     primary = address(call(root, "bd8f238e")[0])
     backup = address(call(root, "836efd31")[0])
     active = address(call(root, "2289445e")[0])
-    if code_hash(primary) != PRIMARY_SHA or code_hash(backup) != BACKUP_SHA:
-        raise ValueError(f"Неизвестные источники MetaOracle: {primary}, {backup}")
+    for target, expected in ((primary, PRIMARY_SHA), (backup, BACKUP_SHA)):
+        if code_hash(target) != expected:
+            raise UnsupportedOracle(f"Неизвестный источник MetaOracle {target}")
 
     # Проверенные runtime двух MorphoChainlinkOracleV2 фиксируют нулевые vault и неиспользуемые фиды.
     twap = address(call(primary, "f50a4718")[0])
     if code_hash(twap) != TWAP_SHA or address(call(backup, "f50a4718")[0]) != twap:
-        raise ValueError(f"Неизвестный фид TWAP MetaOracle: {twap}")
+        raise UnsupportedOracle(f"Неизвестный фид TWAP MetaOracle: {twap}")
     usde = address(call(backup, "dc53858c")[0])
     usdc = address(call(backup, "56095e11")[0])
     market = address(call(twap, "80f55605")[0])
@@ -51,8 +52,6 @@ def read_inputs(out, call, code_hash):
             or active not in (primary, backup)
             or int(out["oracle_price"]) != (primary_price if active == primary else backup_price)):
         raise ValueError("Цены оракулов расходятся с формулами MetaOracle")
-    if active == backup:
-        raise ValueError(f"Для резервной ветви MetaOracle {backup} требуется прогноз курса USDe/USDC")
 
     threshold, = call(root, "d94ad837")
     challenge, = call(root, "498e8b6e")
@@ -62,11 +61,12 @@ def read_inputs(out, call, code_hash):
     stored, = call(yt, "d2a3584e")
     cached, = call(yt, "516399df")
     last_block, = call(yt, "60e0a9e1")
-    out.update(oracle_type="pendle_pt_to_asset_twap", base_feed=twap, expiry=expiry, pendle_market=market,
+    out.update(oracle_type="meta_pendle_twap", base_feed=twap, expiry=expiry, pendle_market=market,
                feed_updated_at=updated, twap_seconds=window, twap_cumulative_before=str(before),
                twap_cumulative_now=str(now), twap_scale=str(scale), twap_sy_index=str(idx),
                twap_py_index=str(stored), twap_index_cached=int(bool(cached) and last_block == out["block_number"]),
-               reserve_price=str(backup_price), meta_primary=primary, meta_backup=backup, meta_active=active,
+               reserve_price=str(backup_price), meta_backup_numerator=str(backup_scale * usde_price),
+               meta_backup_denominator=str(usdc_price), meta_primary=primary, meta_backup=backup, meta_active=active,
                meta_usde_feed=usde, meta_usdc_feed=usdc, meta_threshold_wad=str(threshold),
                meta_challenge_seconds=challenge, meta_healing_seconds=recovery, meta_challenge_expires=switch_at)
     if switch_at:

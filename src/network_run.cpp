@@ -266,12 +266,15 @@ struct Snapshot {
     std::optional<MarketObservation> risk;
     std::optional<HybridOracleSnapshot> hybrid;
     std::uint64_t hybrid_discount_wad{};
+    std::string meta_component;
 
     bool uses_twap() const {
-        return oracle_type == "pendle_pt_to_asset_twap" || oracle_type == "ojo_pt_feed";
+        return oracle_type == "pendle_pt_to_asset_twap" || oracle_type == "ojo_pt_feed" ||
+               oracle_type == "meta_pendle_twap";
     }
 
     std::string active_component() const {
+        if (!meta_component.empty()) return meta_component;
         if (!hybrid) return {};
         return hybrid->twap_price <= hybrid->linear_price ? "TWAP Pendle" : "Линейный дисконт";
     }
@@ -341,6 +344,19 @@ bool verify_twap_price(const std::vector<std::string>& row, const BlockRef& head
                       UInt256(row.at(45)), row.at(46) == "1"};
     const auto twap = pendle_pt_to_asset(inputs);
     const auto scale = UInt256(row.at(47));
+    if (snapshot.oracle_type == "meta_pendle_twap") {
+        if (row.size() != 53 || (row[52] != "primary" && row[52] != "backup")) return false;
+        const auto numerator = UInt256(row[50]);
+        const auto denominator = UInt256(row[51]);
+        if (numerator == 0 || denominator == 0) return false;
+        const auto backup = twap * numerator / denominator;
+        const bool primary_active = row[52] == "primary";
+        if (backup != UInt256(row[48]) || (primary_active ? twap * scale : backup) != snapshot.oracle) {
+            return false;
+        }
+        snapshot.meta_component = primary_active ? "Основной TWAP Pendle" : "Резервный TWAP Pendle × USDe/USD ÷ USDC/USD";
+        return true;
+    }
     if (snapshot.oracle_type != "ojo_pt_feed") return twap * scale == snapshot.oracle;
     if (row.size() != 56) return false;
     const HybridOracleSnapshot feeds{integer<std::uint64_t>(row[50]), integer<std::uint64_t>(row[51]),
@@ -429,7 +445,8 @@ public:
             }
         }
         const auto response = wire_.request(init);
-        if ((response.size() != 41 && response.size() != 48 && response.size() != 50 && response.size() != 56) ||
+        if ((response.size() != 41 && response.size() != 48 && response.size() != 50 &&
+             response.size() != 53 && response.size() != 56) ||
             response[0] != "EVENT" || response[1] != "start") {
             throw std::invalid_argument("Нет начального снимка Ethereum");
         }
@@ -458,7 +475,8 @@ public:
         if (row == std::vector<std::string>{"EOF"}) {
             return std::nullopt;
         }
-        if ((row.size() != 41 && row.size() != 48 && row.size() != 50 && row.size() != 56) || row[0] != "EVENT") {
+        if ((row.size() != 41 && row.size() != 48 && row.size() != 50 &&
+             row.size() != 53 && row.size() != 56) || row[0] != "EVENT") {
             throw std::runtime_error("Источник не вернул событие Ethereum");
         }
         Event event;
@@ -687,6 +705,10 @@ int run_market(const RunSettings& settings, bool replay) {
                   << initial.active_component() << ".\n";
         std::cout << "Факторы риска Ojo: implied rate Pendle и ставка линейного дисконта.\n";
     } else {
+        if (!initial.meta_component.empty()) {
+            std::cout << "Источник цены MetaOracle на блоке " << source.start.number << ": "
+                      << initial.meta_component << ".\n";
+        }
         console.morpho_risk_factor(initial.uses_twap());
     }
     source.accept();
