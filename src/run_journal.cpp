@@ -2,6 +2,7 @@
 /// @brief Журнал, консоль и отчёт (FR-OUT-01…04, FR-MODE-06, НФТ-02).
 
 #include "run_journal.hpp"
+#include "checkpoint_journal.hpp"
 
 #include "run_settings.hpp"
 #include "risk_model.hpp"
@@ -531,16 +532,18 @@ void print_values(std::ostream& output, const Decision& decision) {
 }  // namespace
 
 struct RunJournal::Impl {
-    Impl(const RunSettings& settings, const JournalContext& context)
-        : file(gzopen(settings.journal.string().c_str(), "wb")),
+    Impl(const RunSettings& settings, const JournalContext& context, bool resumable)
+        : file(resumable ? nullptr : gzopen(settings.journal.string().c_str(), "wb")),
           capital(std::stold(settings.capital.str())), start(context.start_block.timestamp),
           opening_costs(context.opening_costs),
           initial_equity(equity(context.initial_position,
                                 context.initial_oracle_value_of_collateral)) {
-        if (!file) {
-            throw std::runtime_error("Не удалось открыть журнал gzip для записи");
+        const auto header = encode_header(settings, context);
+        if (resumable) checkpoint = std::make_unique<CheckpointJournal>(settings.journal, header);
+        else {
+            if (!file) throw std::runtime_error("Не удалось открыть журнал gzip для записи");
+            write_line(file.get(), header);
         }
-        write_line(file.get(), encode_header(settings, context));
     }
 
     RunReport report() const {
@@ -592,6 +595,7 @@ struct RunJournal::Impl {
     }
 
     std::unique_ptr<gzFile_s, GzipCloser> file;
+    std::unique_ptr<CheckpointJournal> checkpoint;
     long double capital;
     std::int64_t start;
     Costs opening_costs;
@@ -601,24 +605,31 @@ struct RunJournal::Impl {
     std::optional<RunReport> completed_report;
 };
 
-RunJournal::RunJournal(const RunSettings& settings, const JournalContext& context)
-    : impl_(std::make_unique<Impl>(settings, context)) {}
+RunJournal::RunJournal(const RunSettings& settings, const JournalContext& context, bool resumable)
+    : impl_(std::make_unique<Impl>(settings, context, resumable)) {}
+
+bool RunJournal::restoring() const {
+    return impl_->checkpoint && impl_->checkpoint->restoring();
+}
 
 RunJournal::~RunJournal() = default;
 
 void RunJournal::append(const EventResult& result, const std::optional<UInt256>& value) {
-    if (!impl_->file) {
+    if (impl_->completed_report || (!impl_->file && !impl_->checkpoint)) {
         throw std::invalid_argument("Журнал уже закрыт");
     }
     auto row = make_report_row(result, value);
-    write_line(impl_->file.get(), encode_record(result, value));
+    const auto line = encode_record(result, value);
+    if (impl_->checkpoint) impl_->checkpoint->append(line);
+    else write_line(impl_->file.get(), line);
     impl_->invalidated.insert(result.invalidated.begin(), result.invalidated.end());
     impl_->rows.push_back(std::move(row));
 }
 
 RunReport RunJournal::finish() {
     if (!impl_->completed_report) {
-        if (!impl_->file || gzclose(impl_->file.release()) != 0) {
+        if (impl_->checkpoint) impl_->checkpoint->finish();
+        else if (!impl_->file || gzclose(impl_->file.release()) != 0) {
             throw std::runtime_error("Не удалось завершить запись журнала gzip");
         }
         impl_->completed_report = impl_->report();

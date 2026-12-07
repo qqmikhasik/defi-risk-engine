@@ -54,7 +54,7 @@ int run_backtest(const RunSettings& settings, bool step) {
     context.dataset_sha256=data.digest; context.start_block=start;
     context.opening_costs=observation->costs; context.initial_position=p;
     context.initial_oracle_value_of_collateral=collateral_value(p.collateral,observation->oracle);
-    RunJournal journal(settings,context);
+    RunJournal journal(settings,context,true);
     ConsoleOutput console(std::cout,settings);
     console.legend();
     if (context.provenance == "historical_simulated_execution")
@@ -74,7 +74,15 @@ int run_backtest(const RunSettings& settings, bool step) {
         if (row.event.kind!=EventKind::log)
             if (auto o=source.observation(row.event.block))
                 value=collateral_value(row.position.collateral,o->oracle);
+        const bool restored = journal.restoring();
         journal.append(row,value);
+        if (restored) {
+            if (step && !journal.restoring()) {
+                std::cout << "Состояние восстановлено после события " << row.event.sequence << '\n' << std::flush;
+                input_ended = !allow_step();
+            }
+            return;
+        }
         console.append(row);
         if (step) {
             std::cout << "Событие " << row.event.sequence << " записано\n" << std::flush;
@@ -82,7 +90,7 @@ int run_backtest(const RunSettings& settings, bool step) {
         }
     };
     if (step) std::cout << "Enter: обработать одно событие\n" << std::flush;
-    if (step) input_ended = !allow_step();
+    if (step && !journal.restoring()) input_ended = !allow_step();
     engine.run(sink,[&]{ return stop_requested() || input_ended; });
     auto report=journal.finish();
     console.finish(report,engine.position());
