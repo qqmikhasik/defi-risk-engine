@@ -46,6 +46,7 @@ jobs:
           python3 bench/risk_model_prepare_full.py build/nft01-input
       - name: Измерения FR-RISK-07 и НФТ-01
         run: |
+          set -euo pipefail
           uname -a
           lscpu
           c++ --version

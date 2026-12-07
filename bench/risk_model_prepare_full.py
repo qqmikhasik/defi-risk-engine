@@ -80,7 +80,7 @@ def insert_block(db, sequence, row, snapshot, route):
     py_index = py_stored if cached else max(py_stored, sy_index)
     annual_pt_yield = math.expm1(
         (int(row["cumulative_now"]) - int(row["cumulative_before"])) / (row["twap_seconds"] * WAD))
-    annual_borrow = 0.05
+    borrow_per_second = 0.05 / YEAR
     lltv = 915 * WAD // 1000
     collateral = 100_000 * WAD
     debt = collateral * price // PRICE_SCALE * (76, 80, 87)[sequence % 3] // 100
@@ -91,7 +91,7 @@ def insert_block(db, sequence, row, snapshot, route):
         collateral = int(snapshot["collateral"])
         debt = archived_debt(snapshot)
         lltv = int(snapshot["lltv_wad"])
-        annual_borrow = int(snapshot["borrow_rate_wad"]) * YEAR / WAD
+        borrow_per_second = int(snapshot["borrow_rate_wad"]) / WAD
         position_source = "ethereum"
     db.execute("INSERT INTO blocks VALUES(?,?,?,?)",
                (hash_, number, snapshot["parent_hash"] if snapshot else "", now))
@@ -99,10 +99,12 @@ def insert_block(db, sequence, row, snapshot, route):
     db.execute("INSERT INTO pendle_twap VALUES(?,?,?,?,?,?,?,?)",
                (hash_, row["cumulative_before"], row["cumulative_now"], row["twap_seconds"],
                 row["sy_index"], row["py_index_stored"], cached, row["scale"]))
+    # Рост долга использует ставку за секунду, нижняя граница — годовую.
+    # Стресс-ставка и переключение не применяются к выбранному оракулу TWAP.
     # Расходы и цены исполнения вне точных архивных котировок заданы для замера.
     db.execute("INSERT INTO observations VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-               (hash_, row["price"], row["price"], "0", str(lltv), annual_borrow, annual_borrow, 0,
-                annual_pt_yield, annual_borrow, str(5 * UNIT), str(4 * UNIT), str(UNIT), "0",
+               (hash_, row["price"], row["price"], "0", str(lltv), borrow_per_second, 0.0, 0,
+                annual_pt_yield, borrow_per_second * YEAR, str(5 * UNIT), str(4 * UNIT), str(UNIT), "0",
                 str(WAD), str(py_index)))
     quotes = {
         "pt_to_base": (price * 999, sy_index * 10**9),
