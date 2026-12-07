@@ -515,7 +515,7 @@ int run_aave_points(const RunSettings& s, const std::string& version, const std:
         }
         if (o.discount_updates || (previous && o.rate_wad && previous->rate_wad && previous->rate_wad != o.rate_wad))
             warn("Блок " + std::to_string(o.block.number) + ": изменена ставка дисконта Aave, граница пересчитана");
-        if (!live && result.position.open) virtual_health(o, result.position);
+        if (!live) virtual_health(o, result.position);
         ObservedRisk risk;
         const double infinity = std::numeric_limits<double>::infinity();
         risk.ltv = o.debt_base == 0 ? 0.0 : o.collateral_base == 0 ? infinity :
@@ -541,7 +541,6 @@ int run_aave_points(const RunSettings& s, const std::string& version, const std:
         }
         if (!result.reason.empty()) result.reason += ". ";
         result.reason += metrics;
-        if (!restored) std::cout << metrics << '\n';
         journal.append(result, value_usdc(o, result.position.collateral));
         if (!live) {
             if (std::any_of(result.operations.begin(), result.operations.end(), [](const auto& op) {
