@@ -15,7 +15,7 @@ import tempfile
 import threading
 import time
 
-from paper_fixture_transport import CONTRACT, ENDPOINT, MARKET, PENDLE, QUOTE_SELECTORS, SNAPSHOT
+from paper_fixture_transport import CONTRACT, ENDPOINT, LIVE_ACCOUNT, MARKET, PENDLE, QUOTE_SELECTORS, SNAPSHOT
 from market_stream import READ_METHODS, SYNTHETIC_PAPER_SOURCE
 
 USDC = "0xa0b86991c6218b36c1d19d4a2e9eb0ce3606eb48"
@@ -136,7 +136,7 @@ def fixture_environment(root, dest):
     fixture = shlex.quote(str(root / "tests/paper_fixture_transport.py"))
     shim.write_text(
         f'#!/bin/sh\n'
-        f'if [ "$1" = "-B" ] && [ "$2" = {real_script} ] && [ "$3" = "--record" ]; then\n'
+        f'if [ "$1" = "-B" ] && [ "$2" = {real_script} ] && [ "$3" != "--replay" ]; then\n'
         f'    shift 2\n'
         f'    exec {python} -B {fixture} "$@"\n'
         f'fi\n'
@@ -347,6 +347,88 @@ def exercise_reduction(binary, root, dest):
         assert rows[1]["created_order"] is None
 
 
+class InterruptedNode(FixtureNode):
+    """Транспорт обрывает TCP после 101. При повторном подключении вершина уже 112."""
+
+    def __init__(self):
+        super().__init__()
+        self.polls = 0
+
+    def reply(self, method, params):
+        if method == "eth_getBlockByNumber" and params[0] == "latest":
+            self.polls += 1
+            if self.polls == 3:
+                return None
+            if self.polls >= 16:  # 11 догруженных блоков, recovered, следующий опрос.
+                self.waiting_for_next.set()
+                self.release_next.wait(20)
+                return None
+            self.head = 99 + self.polls if self.polls < 3 else 112
+            return header(self.head)
+        if method == "eth_getLogs":
+            return []
+        if method == "eth_call":
+            number = int(params[1]["blockHash"], 16)
+            if params[0]["data"] == SNAPSHOT:
+                # На 106: индекс долга ровно 1,1 от начального, далее он постоянен.
+                return dict(observation(100), block_hash=hash_at(number), last_update=number*12,
+                            collateral="100000000", borrow_shares="60000000000000",
+                            total_borrow_assets=str(99_999_999 + (10_000_000 if number >= 106 else 0)),
+                            total_borrow_shares="99999999000000", borrow_rate_wad="0",
+                            redemption_num="1", gas_usdc="0", protocol_fee_usdc="0", slippage_usdc="0")
+            return [str(int(params[0]["data"][10:], 16)), "-", "0"]
+        return super().reply(method, params)
+
+
+def exercise_interruption(binary, root, dest, mode):
+    dest.mkdir()
+    options = f"market={MARKET}\ntarget=.6\ndepeg=.1\n"
+    if mode == "paper-trading":
+        options += "capital=40\nrecording=paper.jsonl\n"
+    else:
+        options += f"account={LIVE_ACCOUNT}\n"
+    with InterruptedNode() as node:
+        thread = threading.Thread(target=node.serve_forever)
+        thread.start()
+        try:
+            config = dest / "run.conf"
+            endpoint = f"http://127.0.0.1:{node.server_address[1]}{ENDPOINT}"
+            config.write_text(f"mode={mode}\nrpc={endpoint}\njournal=decisions.jsonl.gz\n" + options)
+            with subprocess.Popen([binary, "--config", config], cwd=dest, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, encoding="utf-8",
+                                  env=fixture_environment(root, dest), start_new_session=True) as proc:
+                try:
+                    assert node.waiting_for_next.wait(15), (mode, proc.poll(), node.errors)
+                    proc.send_signal(signal.SIGTERM)
+                    output, errors = proc.communicate(timeout=10)
+                    assert proc.returncode == 0, (output, errors)
+                finally:
+                    if proc.poll() is None:
+                        os.killpg(proc.pid, signal.SIGKILL)
+        finally:
+            node.release_next.set()
+            node.shutdown()
+            thread.join()
+        assert not node.errors, node.errors
+    _, before, paused, *tail = read_journal(dest / "decisions.jsonl.gz")
+    *catchup, recovered = tail
+    assert before["block"]["number"] == 101 and before["decision"]["action"] == "hold"
+    assert paused["kind"] == "interrupted" and paused["issue"] == "disconnected"
+    assert paused["position"] == before["position"] and paused["decision"] is None
+    assert "Предупреждение на блоке 101" in output and paused["reason"] in output
+    assert [e["block"]["number"] for e in catchup] == list(range(102,113))
+    assert all(e["kind"] == "end_block" and e["decision"] is None and not e["operations"]
+               for e in catchup)
+    assert recovered["kind"] == "recovered" and recovered["block"]["number"] == 112
+    assert recovered["decision"]["action"] == "hold"
+    for event in [before, paused, *tail]:
+        assert event["position"]["collateral_pt"] == "100000000"
+        assert int(event["position"]["debt_usdc"]) == (60_000_000 if event["block"]["number"] < 106 else 66_000_000)
+    if mode == "paper-trading":
+        _, *events = replay(binary, dest, options)
+        assert events == [before, paused, *tail]
+
+
 def exercise_signal(binary, root, dest, signum, baseline_header, baseline_events):
     dest.mkdir()
     recording = dest / "paper.jsonl"
@@ -406,5 +488,7 @@ if __name__ == "__main__":
         baseline_header, baseline_events = exercise(binary, root, base)
         exercise_redemption(binary, root, base / "redemption")
         exercise_reduction(binary, root, base / "reduction")
+        for mode in ("paper-trading", "live"):
+            exercise_interruption(binary, root, base / ("interruption-" + mode), mode)
         for stop in (signal.SIGINT, signal.SIGTERM):
             exercise_signal(binary, root, base / stop.name, stop, baseline_header, baseline_events)
