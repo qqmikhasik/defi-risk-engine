@@ -130,7 +130,9 @@ def read_position(rpc, header, pt, user):
             raise ValueError("Цена по формуле PendlePriceCapAdapter отличается от оракула Aave")
         optional.update(price_oracle=oracle, adapter=source, stable=stable, chainlink_proxy=proxy,
                         chainlink_aggregator=aggregator, stable_price=base_price)
-    if account is None:
+    supported_live = (account is not None and (collateral or debt) and source == JULY_ADAPTER and
+                      optional["maturity"] > timestamp)
+    if account is None or supported_live:
         from aave_paper import execution_inputs
         execution = execution_inputs(rpc, header, pt, loan[4], optional.get("maturity"))
         frozen = bool((coll[0] | loan[0]) & (1 << 57))
@@ -493,12 +495,10 @@ def serve_network(rpc, pt, account, mode, checkpoint):
             print(*record, sep="\t", flush=True)
         else:
             print_row(record, mode)
-        if mode == "paper-trading":
+        if mode == "paper-trading" or checkpoint:
             from aave_paper import quote_requests
             if not quote_requests(rpc, pt, record, checkpoint):
                 return
-        elif checkpoint and sys.stdin.readline().rstrip("\n") != "NEXT":
-            return
 
 
 if __name__ == "__main__":

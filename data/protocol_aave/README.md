@@ -91,6 +91,13 @@ ctest --test-dir build -R Aave.ResumesAfterSigkill --output-on-failure
 python3 -B tests/check_aave_resume.py ./build/defi-risk-engine --capture https://rpc.mevblocker.io
 ```
 
+На том же блоке режим `live` читает публичный счёт из события Supply образцовой транзакции. Залог составляет 214 555,462091712792949877 PT, долг 185 856,989973 USDC и LTV 0,88052089. Для цели 0,8 программа рекомендует держать. При цели 0,883 она рекомендует увеличить долг на 4 472,481433 USDC. Цель 0,9 превышает предел заимствования eMode (0,884), поэтому увеличение долга недоступно. Во всех трёх запусках балансы сохраняются. Ответы включают оба balanceOf, getUserAccountData и котировки для фактического залога. Девять дополнительных вызовов получены от MEV Blocker. SHA-256 [live-22470514.json.gz](live-22470514.json.gz) равен `508f6a3e4eac69995e2f60b52167da1d8c9938f11326342775ee1697e7fa7513`.
+
+```sh
+ctest --test-dir build -R Aave.ArchivedLiveRecommendation --output-on-failure
+python3 -B tests/check_aave_live_archive.py ./build/defi-risk-engine --capture https://rpc.mevblocker.io
+```
+
 ## Возможность внешнего paper-trading
 
 На блоке Ethereum 26 578 430 проверены `getReservesList()` пула, `symbol()` каждого

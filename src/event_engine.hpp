@@ -193,6 +193,7 @@ struct RiskAssessment {
     std::optional<double> reserve_ltv{};  ///< LTV по резервному оракулу во время расхождения.
     std::optional<std::int64_t> switch_seconds_left{};  ///< Оставшееся время таймера.
     bool probability_available{true};  ///< Количественная вероятностная модель применима.
+    std::optional<unsigned> increase_limit_bps{};  ///< Предел LTV, при превышении которого заём недоступен.
 };
 
 /// @brief Расчёт риска для актуальной позиции и данных, доступных на данном событии.

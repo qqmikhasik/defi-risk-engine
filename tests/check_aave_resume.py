@@ -97,7 +97,8 @@ def fixed_recovery(binary, path, mode):
             proc.kill()
             proc.communicate(timeout=10)
         assert proc.returncode == -signal.SIGKILL
-    with sqlite3.connect(checkpoint.as_uri()+"?mode=ro", uri=True) as db:
+    # После SIGKILL SQLite может сначала откатить незавершённую транзакцию.
+    with sqlite3.connect(checkpoint.as_uri()+"?mode=rw", uri=True) as db:
         prefix = [json.loads(row[0]) for row in db.execute("SELECT line FROM records ORDER BY id")]
     assert prefix[-1]["kind"] == "log" and prefix[-1]["block"]["number"] == 2
     resumed = subprocess.run(command, cwd=path, capture_output=True, check=True, timeout=30)

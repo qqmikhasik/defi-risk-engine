@@ -346,7 +346,13 @@ int run_aave_points(const RunSettings& s, const std::string& version, const std:
         if (!o.trading || !o.upper_wad || o.maturity == 0)
             return std::optional<RiskAssessment>{};
         const double upper = finite_number(o.upper_wad->str(), "граница Aave") / 1e18;
-        return market_risk(quotes, o.trading->market, o.maturity, s, p, e, q, {}, upper);
+        auto risk = market_risk(quotes, o.trading->market, o.maturity, s, p, e, q, {}, upper);
+        const auto limit = o.trading->opening_ltv_bps;
+        if (risk && risk->increase_debt && limit && std::min(s.target, upper) > *limit / 10000.0) {
+            risk->increase_debt.reset();
+            risk->increase_limit_bps = limit;
+        }
+        return risk;
     }, initial);
     JournalContext context;
     context.start_block = observation->block;
@@ -433,6 +439,11 @@ int run_aave_points(const RunSettings& s, const std::string& version, const std:
         auto result = engine.process(event);
         std::vector<std::string> protocol_warnings;
         const auto warn = [&](std::string message) { protocol_warnings.push_back(std::move(message)); };
+        if (live && result.position.open && !o.trading && (!previous || previous->trading)) {
+            const auto reason = o.maturity > 0 && o.maturity <= o.block.timestamp
+                ? "срок обращения PT уже завершился" : "отсутствуют проверенные данные исполнения рынка";
+            warn("Рекомендация для " + s.market + " недоступна: " + reason);
+        }
         if (previous && (previous->implementation != o.implementation || previous->revision != o.revision))
             warn("Блок " + std::to_string(o.block.number) + ": реализация Aave " + previous->implementation +
                  " (ревизия " + std::to_string(previous->revision) + ") → " + o.implementation +
@@ -510,7 +521,7 @@ int read_aave(const RunSettings& s, Reader& reader, bool external) {
         throw std::invalid_argument("Неверный заголовок источника Aave");
     bool first = true;
     std::function<QuoteResponse(const QuoteRequest&)> quote;
-    if (external && s.mode == "paper-trading") quote = [&](const QuoteRequest& q) { return reader.quote(q); };
+    if (external) quote = [&](const QuoteRequest& q) { return reader.quote(q); };
     return run_aave_points(s, version, digest, [&]() -> std::optional<AavePoint> {
         if (external && !first) reader.send_request("NEXT\n");
         first = false;

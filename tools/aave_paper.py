@@ -150,7 +150,8 @@ def quote_requests(rpc, pt, record, checkpoint=None):
             return True
         if len(fields) != 4 or fields[0] != "QUOTE" or pt != PT:
             raise ValueError("Неизвестный запрос к котировкам Aave")
-        if not isinstance(record, dict) or fields[1] != record["hash"]:
+        block_hash = record["hash"] if isinstance(record, dict) else record[2]
+        if fields[1] != block_hash:
             raise ValueError("Котировка запрошена вне принятого блока Aave")
         leg = int(fields[2])
         if not 0 <= leg < len(LEGS):
