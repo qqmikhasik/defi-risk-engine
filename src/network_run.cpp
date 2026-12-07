@@ -24,8 +24,12 @@
 #include <string_view>
 #include <utility>
 
+#include <fcntl.h>
 #include <poll.h>
+#include <sys/file.h>
+#include <sys/stat.h>
 #include <sys/socket.h>
+#include <sys/prctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -57,28 +61,72 @@ std::vector<std::string> split(std::string_view input, char separator) {
     }
 }
 
+// CLI и транспорт разделяют блокировку до завершения записи обоих файлов.
+class SourceLease {
+public:
+    explicit SourceLease(std::filesystem::path path) : path_(std::move(path)) {
+        if (path_.empty()) return;
+        fd_ = ::open(path_.c_str(), O_RDWR | O_CREAT | O_NOFOLLOW, 0600);
+        if (fd_ < 0) throw std::runtime_error("Не удалось открыть сетевую контрольную точку");
+        struct stat current{};
+        if (::flock(fd_, LOCK_EX | LOCK_NB) < 0 || !owns_name() || ::fstat(fd_, &current) < 0 ||
+            !S_ISREG(current.st_mode) || current.st_nlink != 1) {
+            ::close(fd_);
+            throw std::invalid_argument("Сетевую точку уже использует другой процесс или файл недопустим");
+        }
+    }
+    ~SourceLease() {
+        if (fd_ >= 0) {
+            struct stat file{};
+            if (::fstat(fd_, &file) == 0 && file.st_size == 0 && owns_name()) ::unlink(path_.c_str());
+            ::close(fd_);
+        }
+    }
+    SourceLease(const SourceLease&) = delete;
+    SourceLease& operator=(const SourceLease&) = delete;
+    int fd() const { return fd_; }
+    void finish() {
+        if (!owns_name() || ::unlink(path_.c_str()) != 0)
+            throw std::runtime_error("Не удалось завершить сетевую контрольную точку");
+    }
+private:
+    bool owns_name() const {
+        struct stat file{}, named{};
+        return ::fstat(fd_, &file) == 0 && ::lstat(path_.c_str(), &named) == 0 &&
+               file.st_dev == named.st_dev && file.st_ino == named.st_ino;
+    }
+    std::filesystem::path path_;
+    int fd_{-1};
+};
+
 class Process {
 public:
-    Process(const std::filesystem::path& recording, bool replay) {
+    Process(const std::filesystem::path& recording, bool replay, const std::filesystem::path& journal, int lease) {
         const std::string script = DRE_MARKET_STREAM_PATH;
         const std::string path = recording.string();
+        const auto checkpoint = journal.string() + ".source.sqlite";
+        const auto fd = std::to_string(lease);
+        const auto owner = getpid();
         int channel[2];
         if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, channel) != 0) {
             throw std::runtime_error("Не удалось открыть канал источника Ethereum");
         }
         child_ = fork();
         if (child_ == 0) {
+            if (prctl(PR_SET_PDEATHSIG, SIGTERM) < 0 || getppid() != owner) _exit(127);
             ::close(channel[0]);
             if (::dup2(channel[1], STDIN_FILENO) == -1 ||
                 ::dup2(channel[1], STDOUT_FILENO) == -1) {
                 _exit(127);
             }
             ::close(channel[1]);
-            if (path.empty()) {
-                execlp("python3", "python3", "-B", script.c_str(), nullptr);
+            if (replay) {
+                execlp("python3", "python3", "-B", script.c_str(), "--replay", path.c_str(), nullptr);
+            } else if (path.empty()) {
+                execlp("python3", "python3", "-B", script.c_str(), "--checkpoint", checkpoint.c_str(), "--lease-fd", fd.c_str(), nullptr);
             } else {
-                execlp("python3", "python3", "-B", script.c_str(),
-                       replay ? "--replay" : "--record", path.c_str(), nullptr);
+                execlp("python3", "python3", "-B", script.c_str(), "--record", path.c_str(),
+                       "--checkpoint", checkpoint.c_str(), "--lease-fd", fd.c_str(), nullptr);
             }
             _exit(127);
         }
@@ -90,7 +138,9 @@ public:
         channel_ = channel[0];
     }
 
-    ~Process() {
+    ~Process() { stop(); }
+
+    void stop() {
         if (child_ <= 0) return;
         ::shutdown(channel_, SHUT_WR);
         // При остановке между запросами источник сначала получает EOF и дописывает SHA-256.
@@ -98,6 +148,7 @@ public:
             const auto done = ::waitpid(child_, nullptr, WNOHANG);
             if (done == child_ || (done < 0 && errno == ECHILD)) {
                 ::close(channel_);
+                child_ = -1;
                 return;
             }
             ::poll(nullptr, 0, 20);
@@ -105,6 +156,7 @@ public:
         ::kill(child_, SIGTERM);
         ::close(channel_);
         while (::waitpid(child_, nullptr, 0) < 0 && errno == EINTR) {}
+        child_ = -1;
     }
 
     void finish() {
@@ -365,11 +417,12 @@ Position read_live_position(const Snapshot& snapshot) {
 
 class NetworkSource final : public EventSource {
 public:
-    NetworkSource(const RunSettings& settings, bool replay)
-        : wire_(settings.recording, replay), live_(settings.mode == "live") {
+    NetworkSource(const RunSettings& settings, bool replay, int lease)
+        : wire_(settings.recording, replay, settings.journal, lease), live_(settings.mode == "live") {
         std::vector<std::string> init{"INIT"};
         const auto provenance = wire_.request({"META"});
-        if (provenance.size() != 3 || provenance.front() != "META" ||
+        checkpoint = !replay && provenance.size() == 4 && provenance[3] == "checkpoint";
+        if ((!checkpoint && provenance.size() != 3) || provenance.front() != "META" ||
             (replay && (provenance[1] == kMissing || provenance[2] == kMissing))) {
             throw std::invalid_argument("Нет подтверждения происхождения источника");
         }
@@ -487,7 +540,7 @@ public:
         return HistoricalQuote{block(response, 1), UInt256(response[5]), UInt256(response[6])};
     }
 
-    void finish() { wire_.finish(); }
+    void finish() { if (stop_requested()) wire_.stop(); else wire_.finish(); }
 
     void accept() {
         if (wire_.request({"ACCEPT"}, false) != std::vector<std::string>{"ACCEPTED"}) {
@@ -579,6 +632,7 @@ public:
         return MarketForecast{last_forecast_->upper_ltv, last_forecast_->liquidation_probability(ltv)};
     }
 
+    bool checkpoint{};
     BlockRef start;
     std::string version;
     std::string digest;
@@ -603,7 +657,8 @@ int run_market(const RunSettings& settings, bool replay) {
     if (same_path(settings.recording, settings.journal)) {
         throw std::invalid_argument("Пути записи доставки и журнала должны различаться");
     }
-    NetworkSource source(settings, replay);
+    SourceLease lease(replay ? "" : settings.journal.string() + ".source.sqlite");
+    NetworkSource source(settings, replay, lease.fd());
     const auto& initial = *source.observation(source.start);
     if ((initial.oracle_type == "linear" || initial.oracle_type == "synthetic-linear") &&
         !settings.has_depeg) {
@@ -641,10 +696,10 @@ int run_market(const RunSettings& settings, bool replay) {
     context.opening_costs = initial.risk && settings.mode != "live" ? initial.risk->costs : Costs{};
     context.initial_position = position;
     context.initial_oracle_value_of_collateral = collateral_value(position.collateral, initial.oracle);
-    RunJournal journal(settings, context, replay);
+    source.accept();
+    RunJournal journal(settings, context, replay || source.checkpoint);
     ConsoleOutput console(std::cout, settings);
     console.legend();
-    source.accept();
 
     std::unique_ptr<Execution> execution;
     if (settings.mode == "live") {
@@ -726,10 +781,10 @@ int run_market(const RunSettings& settings, bool replay) {
                 }
             }
         }
+        source.accept();
         const bool restored = journal.restoring();
         journal.append(result, oracle_value);
         if (!restored) console.append(result);
-        source.accept();
         std::cout << std::flush;
         if (!replay && settings.mode == "paper-trading" && !result.position.open) {
             break;
@@ -742,8 +797,9 @@ int run_market(const RunSettings& settings, bool replay) {
             if (!restored) console.append(*last);
         }
     }
-    if (!stop_requested()) source.finish();
+    source.finish();
     const auto report = journal.finish();
+    if (source.checkpoint) lease.finish();
     console.finish(report, engine.position());
     write_report(std::cout, report);
     return 0;

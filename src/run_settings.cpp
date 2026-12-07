@@ -113,6 +113,13 @@ RunSettings read_settings(const std::filesystem::path& path) {
     require_distinct_paths(s.dataset, s.journal);
     require_distinct_paths(s.recording, s.journal);
     require_distinct_paths(path, s.recording);
+    for (const std::string suffix : {".checkpoint.sqlite", ".source.sqlite"}) {
+        const std::filesystem::path checkpoint = s.journal.string() + suffix;
+        require_distinct_paths(path, checkpoint);
+        require_distinct_paths(s.dataset, checkpoint);
+        require_distinct_paths(s.recording, checkpoint);
+        require_distinct_paths(s.journal, checkpoint);
+    }
     return s;
 }
 }

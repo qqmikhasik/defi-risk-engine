@@ -628,11 +628,12 @@ void RunJournal::append(const EventResult& result, const std::optional<UInt256>&
 
 RunReport RunJournal::finish() {
     if (!impl_->completed_report) {
+        const auto report = impl_->report();
         if (impl_->checkpoint) impl_->checkpoint->finish();
         else if (!impl_->file || gzclose(impl_->file.release()) != 0) {
             throw std::runtime_error("Не удалось завершить запись журнала gzip");
         }
-        impl_->completed_report = impl_->report();
+        impl_->completed_report = report;
     }
     return *impl_->completed_report;
 }
