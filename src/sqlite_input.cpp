@@ -8,6 +8,7 @@
 #include <stdexcept>
 
 // Поддерживаются runtime-пакеты Ubuntu без установки dev-заголовков.
+/// @cond INTERNAL
 extern "C" {
 struct sqlite3_stmt;
 int sqlite3_open(const char*, sqlite3**);
@@ -23,7 +24,7 @@ int sqlite3_column_bytes(sqlite3_stmt*,int);
 int sqlite3_finalize(sqlite3_stmt*);
 unsigned char* SHA256(const unsigned char*, std::size_t, unsigned char*);
 }
-
+/// @endcond
 namespace defi_risk {
 Dataset::Dataset(const std::filesystem::path& manifest, const std::filesystem::path& output) {
     const auto fields = read_fields(manifest);

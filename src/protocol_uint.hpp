@@ -1,4 +1,5 @@
-/// @file Целые единицы токенов и WAD в расчётах Morpho (FR-POS-01).
+/// @file
+/// @brief Целые единицы токенов и WAD в расчётах Morpho (FR-POS-01).
 #pragma once
 
 #include <array>

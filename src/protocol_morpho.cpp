@@ -1,4 +1,5 @@
-/// @file Правила Morpho Blue: MathLib, SharesMathLib, _isHealthy и liquidate (FR-POS-01/06).
+/// @file
+/// @brief Правила Morpho Blue: MathLib, SharesMathLib, _isHealthy и liquidate (FR-POS-01/06).
 #include "protocol_morpho.hpp"
 
 #include <algorithm>

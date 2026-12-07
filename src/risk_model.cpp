@@ -177,8 +177,10 @@ TwapJumpModel calibrate_twap_jumps(std::span<const RateTrade> trades,
     return model;
 }
 
+/// Моделирует траекторию оконной ставки на заданном горизонте.
 class TwapSimulator {
 public:
+    /// Готовит начальную историю интеграла и параметры траектории.
     TwapSimulator(std::span<const RateTrade> trades, std::int64_t as_of,
                   std::int64_t window, const TwapJumpModel& model, double horizon,
                   std::int64_t seconds_to_maturity = 0)
@@ -204,10 +206,12 @@ public:
         history_size_ = changes_.size();
     }
 
+    /// Возвращает начальный логарифмический дисконт в единицах ставка × секунды.
     double start_log_discount_seconds() const {
         return log_discount_seconds(start_average_, remaining_);
     }
 
+    /// Вычисляет максимумы одной траектории для заданного состояния генератора.
     PathMaxima run(std::uint64_t state) {
         changes_.resize(history_size_);
         double time = 0;

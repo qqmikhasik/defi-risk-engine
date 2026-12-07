@@ -1,4 +1,5 @@
-/// @file Целочисленная формула PendlePYOracleLib и LogExpMath (FR-RISK-02/04).
+/// @file
+/// @brief Целочисленная формула PendlePYOracleLib и LogExpMath (FR-RISK-02/04).
 #include "protocol_oracle.hpp"
 
 #include <algorithm>

@@ -30,6 +30,7 @@
 #include <unistd.h>
 
 #ifndef DRE_MARKET_STREAM_PATH
+/// Путь к сетевому источнику для сборки без определения CMake.
 #define DRE_MARKET_STREAM_PATH "tools/market_stream.py"
 #endif
 

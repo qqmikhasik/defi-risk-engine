@@ -1,4 +1,5 @@
-/// @file TWAP Pendle PT_TO_ASSET (FR-RISK-01/02/04).
+/// @file
+/// @brief TWAP Pendle PT_TO_ASSET (FR-RISK-01/02/04).
 #pragma once
 #include "protocol_uint.hpp"
 

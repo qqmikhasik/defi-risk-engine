@@ -1,4 +1,5 @@
-/// @file FR-POS-12, FR-POS-06. Считывает Aave и передаёт события единому исполнителю.
+/// @file
+/// @brief FR-POS-12, FR-POS-06. Считывает Aave и передаёт события единому исполнителю.
 #include "aave_run.hpp"
 #include "run_backtest.hpp"
 #include "run_journal.hpp"
@@ -17,6 +18,7 @@
 #include <unistd.h>
 
 #ifndef DRE_AAVE_SOURCE_PATH
+/// Путь к источнику Aave для сборки без определения CMake.
 #define DRE_AAVE_SOURCE_PATH "tools/aave_source.py"
 #endif
 

@@ -21,11 +21,13 @@
 #include <zlib.h>
 #else
 // Штатный ABI потоковой записи zlib, когда установлен только libz.so.1.
+/// @cond INTERNAL
 struct gzFile_s;
 using gzFile = gzFile_s*;
 extern "C" gzFile gzopen(const char*, const char*);
 extern "C" int gzwrite(gzFile, const void*, unsigned int);
 extern "C" int gzclose(gzFile);
+/// @endcond
 #endif
 
 namespace defi_risk {
@@ -532,6 +534,7 @@ void print_values(std::ostream& output, const Decision& decision) {
 
 }  // namespace
 
+/// @cond INTERNAL
 struct RunJournal::Impl {
     Impl(const RunSettings& settings, const JournalContext& context)
         : file(gzopen(settings.journal.string().c_str(), "wb")),
@@ -602,7 +605,7 @@ struct RunJournal::Impl {
     std::set<std::uint64_t> invalidated;
     std::optional<RunReport> completed_report;
 };
-
+/// @endcond
 RunJournal::RunJournal(const RunSettings& settings, const JournalContext& context)
     : impl_(std::make_unique<Impl>(settings, context)) {}
 

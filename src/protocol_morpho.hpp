@@ -1,4 +1,5 @@
-/// @file Позиция и рыночные доли Morpho Blue (FR-POS-01/06, FR-RISK-01).
+/// @file
+/// @brief Позиция и рыночные доли Morpho Blue (FR-POS-01/06, FR-RISK-01).
 #pragma once
 #include "protocol_uint.hpp"
 

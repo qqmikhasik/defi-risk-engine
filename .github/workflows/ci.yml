@@ -57,9 +57,28 @@ jobs:
           taskset -c "$cpu" ./build/bench/risk_model_full_bench build/nft01-input/full-risk-v1.manifest | tee build/full-risk.csv
 
   docs:
-    name: Документация
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    name: Проверка документации
     needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Установка Doxygen
+        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends doxygen
+      - name: Сборка документации
+        run: |
+          set -euo pipefail
+          { cat Doxyfile; echo 'WARN_AS_ERROR = FAIL_ON_WARNINGS'; } | doxygen -
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9  # v5.0.0
+        with:
+          path: build/docs
+
+  deploy-docs:
+    name: Публикация документации
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: docs
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -72,15 +91,5 @@ jobs:
       group: pages
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Установка Doxygen
-        run: sudo apt-get update && sudo apt-get install --yes --no-install-recommends doxygen
-      - name: Сборка документации
-        run: doxygen Doxyfile
-      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9  # v5.0.0
-        with:
-          path: build/docs
       - id: deploy
         uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346  # v5.0.1
