@@ -300,6 +300,13 @@ std::optional<MarketObservation> risk_inputs(const std::vector<std::string>& row
     if (inputs.redemption_den == 0) {
         throw std::invalid_argument("Нулевой знаменатель коэффициента при погашении PT");
     }
+    if (row.size() >= 50 && row.at(49) != kMissing) {
+        inputs.switch_at = integer<std::int64_t>(row.at(49));
+        inputs.reserve_price = UInt256(row.at(48));
+        if (*inputs.switch_at < 0 || *inputs.reserve_price == 0) {
+            throw std::invalid_argument("Некорректная резервная цена или время переключения");
+        }
+    }
     return inputs;
 }
 
@@ -397,7 +404,7 @@ public:
             }
         }
         const auto response = wire_.request(init);
-        if ((response.size() != 41 && response.size() != 48) ||
+        if ((response.size() != 41 && response.size() != 48 && response.size() != 50) ||
             response[0] != "EVENT" || response[1] != "start") {
             throw std::invalid_argument("Нет начального снимка Ethereum");
         }
@@ -426,7 +433,7 @@ public:
         if (row == std::vector<std::string>{"EOF"}) {
             return std::nullopt;
         }
-        if ((row.size() != 41 && row.size() != 48) || row[0] != "EVENT") {
+        if ((row.size() != 41 && row.size() != 48 && row.size() != 50) || row[0] != "EVENT") {
             throw std::runtime_error("Источник не вернул событие Ethereum");
         }
         Event event;
