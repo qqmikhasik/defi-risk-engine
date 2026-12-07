@@ -1,0 +1,107 @@
+"""Проверка FR-POS-12/К3, FR-POS-06/К2, FR-RISK-18/К2 без обращения к сети."""
+import json
+from pathlib import Path
+import sys
+import unittest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from aave_source import BPS, KNOWN, MAX, WAD, discount_upper, evaluate, read_position
+from protocol_oracle_history import calldata
+from aave_source import POOL, PROVIDER
+
+
+def position(collateral, debt, revision=12, implementation=None):
+    return dict(collateral=collateral * 10**18, debt=debt * 10**6, pt_unit=10**18,
+                debt_unit=10**6, pt_price=10**8, usdc_price=10**8,
+                lt_bps=9000, bonus_bps=10500, revision=revision,
+                implementation=implementation or KNOWN[revision],
+                account_hf=0, account_lt=9000, account_collateral=collateral * 10**8,
+                account_debt=debt * 10**8)
+
+
+class AaveTest(unittest.TestCase):
+    def test_unknown_revision_uses_strict_crossing(self):
+        for mode in ("live", "backtest", "paper-trading"):
+            actual = []
+            for percent in (101, 100, 99, 98):
+                row = position(percent, 90, implementation="0x" + "ab" * 20)
+                row["account_hf"] = percent * WAD // 100
+                hf, _, _, _, known, action, _, _ = evaluate(row, mode)
+                self.assertEqual(hf, row["account_hf"])
+                self.assertFalse(known)
+                actual.append(action)
+            self.assertEqual(actual, ["none", "none"] + ["warn" if mode == "live" else "assumed_full"] * 2)
+
+    def test_known_revision_partial_or_full(self):
+        for revision in KNOWN:
+            row = position(10000, 9500, revision)
+            self.assertEqual(evaluate(row, "backtest")[-3:], ("full", 9500 * 10**6, 9975 * 10**18))
+            row = position(10000, 9200, revision)
+            self.assertEqual(evaluate(row, "paper-trading")[-3:], ("partial", 4600 * 10**6, 4830 * 10**18))
+            row["collateral"] -= 4830 * 10**18
+            row["debt"] -= 4600 * 10**6
+            hf, *_ = evaluate(row, "paper-trading")
+            self.assertEqual(hf, 1011521739130434782)
+
+    def test_no_debt_and_full_collateral(self):
+        row = position(100, 0)
+        self.assertEqual(evaluate(row, "backtest")[0], MAX)
+        self.assertEqual(evaluate(row, "backtest")[-3:], ("none", 0, 0))
+        row = position(100, 160)
+        self.assertEqual(evaluate(row, "backtest")[-3:], ("full", 95238096, 100 * 10**18))
+
+    def test_replay_transport_all_modes(self):
+        from aave_cli_test import create_fixture
+        import subprocess
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            market, db = create_fixture(Path(tmp))
+            for mode in ("live", "paper-trading", "backtest"):
+                command = [sys.executable, "-B", str(Path(__file__).resolve().parents[1] / "tools/aave_source.py"),
+                           mode, market, str(db), "", "--replay"]
+                result = subprocess.run(command, check=True, capture_output=True, text=True)
+                lines = [line.split("\t") for line in result.stdout.splitlines()]
+                self.assertEqual(lines[0][0:2], ["META", "synthetic-aave-k3"])
+                self.assertEqual([len(line) for line in lines[1:]], [19] * 6)
+                self.assertEqual([r[13] for r in lines[1:]], ["none"] * 4 + ["warn" if mode == "live" else "assumed_full"] * 2)
+                self.assertEqual(lines[4][-2:], [str(9*WAD*975//(10*980)), "1"])
+
+    def test_discount_step(self):
+        expected = (9 * WAD * 975) // (10 * 980)
+        self.assertEqual(discount_upper(9000, 4 * WAD // 100, WAD // 100, 31536000 // 2), expected)
+
+    def test_pinned_emode_input(self):
+        pt, debt = "0x" + "11" * 20, "0x" + "22" * 20
+        acc, atoken, oracle = "0x" + "33" * 20, "0x" + "44" * 20, "0x" + "55" * 20
+        block_hash = "0x" + "ef" * 32
+        header = {"hash": block_hash, "number": "0x10", "timestamp": "0x100", "parentHash": "0x" + "fe"*32}
+        cfg = (18 << 48) | (10500 << 32) | (8000 << 16)
+        coll = [cfg, 0, 0, 0, 0, 0, 0, 3, int(atoken, 16), 0, 0, 0, 0, 0, 0]
+        loan = [6 << 48, 0, 0, 0, 0, 0, 0, 5, 0, 0, int(debt, 16), 0, 0, 0, 0]
+        from aave_source import USDC
+        responses = {(oracle,calldata("92bf2be0",int(pt,16))):[int(oracle,16)],(POOL,calldata("0148170e")):[12],(POOL,calldata("35ea6a75",int(pt,16))):coll,
+                     (POOL,calldata("35ea6a75",int(USDC,16))):loan,(POOL,calldata("eddf1b79",int(acc,16))):[2],
+                     (POOL,calldata("4417a583",int(acc,16))):[(1<<7)|(1<<10)],
+                     (POOL,calldata("b0771dba",2)):[1<<3],(POOL,calldata("b286f467",2)):[8800,9000,10300],
+                     (PROVIDER,calldata("fca513a8")):[int(oracle,16)],(oracle,calldata("b3596f07",int(pt,16))):[10**8],
+                     (oracle,calldata("b3596f07",int(USDC,16))):[10**8],(atoken,calldata("70a08231",int(acc,16))):[101*10**18],
+                     (debt,calldata("70a08231",int(acc,16))):[90*10**6],
+                     (POOL,calldata("bf92857c",int(acc,16))):[101*10**8,90*10**8,0,9000,8800,101*10**16]}
+
+        class Node:
+            def read(_, method, params):
+                self.assertEqual(params[-1], dict(blockHash=block_hash, requireCanonical=True))
+                if method == "eth_getCode": return "0x"
+                if method == "eth_getStorageAt":
+                    return "0x" + f"{int(KNOWN[12],16):064x}"
+                r = responses[params[0]["to"],params[0]["data"]]
+                return "0x" + "".join(f"{n:064x}" for n in r)
+        out = read_position(Node(), header, pt, acc)
+        self.assertEqual((out["lt_bps"],out["bonus_bps"],out["account_hf"]),(9000,10300,101*10**16))
+        responses[POOL,calldata("b0771dba",2)] = [0]
+        out = read_position(Node(), header, pt, acc)
+        self.assertEqual((out["lt_bps"],out["bonus_bps"]),(8000,10500))
+
+
+if __name__ == "__main__":
+    unittest.main()
