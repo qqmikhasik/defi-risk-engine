@@ -378,7 +378,7 @@ std::optional<RiskAssessment> market_risk(EventSource& market,const MarketObserv
     auto grown = quantize(debt * borrow_growth(o->debt_rate,
         std::max<std::int64_t>(0,maturity-e.block.timestamp)),true);
     auto due = grown + o->costs.gas + o->costs.protocol_fee;
-    if (proceeds && *proceeds >= due) r.hold_usdc = *proceeds-due;
+    if (proceeds) r.hold_usdc.emplace(p.cash + *proceeds, due);
     return r;
 }
 }

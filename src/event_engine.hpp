@@ -154,6 +154,20 @@ struct ExitQuote {
     std::optional<UInt256> pt_amount{};  ///< Выход в PT для покупки, usdc_amount содержит вход в USDC.
 };
 
+/// @brief Чистый остаток в минимальных единицах USDC. Дефицит имеет отрицательный знак.
+class NetUsdc {
+public:
+    /// @brief Вычитает весь долг и расходы из доступных средств.
+    NetUsdc(const UInt256& assets, const UInt256& due);
+    /// @brief Сравнивает остатки с учётом знака.
+    std::strong_ordering operator<=>(const NetUsdc& other) const;
+    /// @brief Возвращает точное десятичное представление для журнала.
+    std::string str() const;
+private:
+    bool deficit_;
+    UInt256 magnitude_;
+};
+
 /// @brief Данные для проверки условий решения.
 struct RiskAssessment {
     double ltv{};                       ///< Фактический LTV по оракулу.
@@ -161,7 +175,7 @@ struct RiskAssessment {
     double upper{};                     ///< Верхняя граница коридора.
     double target{};                    ///< Целевой LTV из настроек.
     double liquidation_probability{};  ///< Оценка вероятности ликвидации.
-    std::optional<UInt256> hold_usdc;   ///< Оценка остатка в USDC в погашение.
+    std::optional<NetUsdc> hold_usdc;   ///< Оценка остатка в USDC в погашение.
     std::optional<UInt256> reduce_debt;        ///< Объём погашаемого долга.
     std::optional<UInt256> reduce_collateral;  ///< Объём реализуемого PT.
     std::optional<UInt256> increase_debt;       ///< Объём дополнительного займа.
@@ -190,7 +204,7 @@ struct Decision {
     std::string reason;                 ///< Условие FR-DEC-01 или основания удержания.
     RiskAssessment risk;                ///< Значения проверенных показателей.
     double effective_target{};         ///< Меньшее из целевого LTV и верхней границы.
-    std::optional<UInt256> exit_usdc;   ///< Остаток при досрочном выходе.
+    std::optional<NetUsdc> exit_usdc;   ///< Остаток при досрочном выходе.
     UInt256 debt_amount;                ///< Объём изменения долга в USDC.
     UInt256 collateral_amount;          ///< Объём реализации залога в PT.
     Costs costs;                        ///< Расходы, известные на блоке решения.
