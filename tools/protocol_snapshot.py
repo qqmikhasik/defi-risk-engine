@@ -21,6 +21,10 @@ class MarketNotFound(ValueError):
     """Рынок Morpho отсутствует на проверенном блоке (FR-MODE-05/К5)."""
 
 
+class UnsupportedOracle(RuntimeError):
+    """Известно, что активная цепочка оракула не позволяет рассчитать прогноз (FR-RISK-03)."""
+
+
 def hex_input(value, size):
     if not isinstance(value, str) or not re.fullmatch(r"0x[0-9a-fA-F]{%d}" % (size * 2), value):
         raise ValueError(f"ожидается hex-строка длиной {size} байт")
@@ -203,6 +207,9 @@ def snapshot(rpc, market_id, account, block, *, canonical_header=None):
         from protocol_meta import ROOT_SHA, inputs
         if digest == ROOT_SHA:
             out.update(inputs(rpc, out))
+    from protocol_meta_2026 import ROOT_SHA as EARLY_META_SHA, read_inputs
+    if market_id != LINEAR_MARKET_ID and digest == EARLY_META_SHA:
+        read_inputs(out, call, code_hash)
     return out
 
 
@@ -217,7 +224,7 @@ def main():
         for block in args.block:
             print(json.dumps(snapshot(Rpc(args.rpc), args.market, args.account, block),
                              separators=(",", ":"), sort_keys=True), flush=True)
-    except (ValueError, KeyError, TypeError, OSError, TimeoutError, urllib.error.URLError) as error:
+    except (UnsupportedOracle, ValueError, KeyError, TypeError, OSError, TimeoutError, urllib.error.URLError) as error:
         print(f"Ошибка чтения позиции: {error}", file=sys.stderr)
         return 1
     return 0

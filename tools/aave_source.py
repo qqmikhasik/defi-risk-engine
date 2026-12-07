@@ -28,6 +28,10 @@ MAX = 2**256 - 1
 SUSDE_JULY = "0x3b3fb9c57858ef816833dc91565efcd85d96f634"
 JULY_ADAPTER = "0x759b9b72700a129cd7ad8e53f9c99cb48fd57105"
 JULY_ADAPTER_SHA = "ccd4af800ef429eabb1dee15d760baab858d7f9c5fbe25a3e3ccb03f6566e6b9"
+SUSDE_FEB = "0xe8483517077afa11a9b07f849cee2552f040d7b2"
+FEB_ADAPTER = "0x4e89f87f24c13819bbddb56f99b38746c91677d8"
+VERIFIED_PT = {SUSDE_JULY: (JULY_ADAPTER, JULY_ADAPTER_SHA),
+               SUSDE_FEB: (FEB_ADAPTER, "e40b644276e08e9a7a37e066d9ee4748b470187a141fbec59de5a2f87614e67b")}
 
 
 def linear_price(base_price, rate, maturity, timestamp):
@@ -75,10 +79,13 @@ def read_position(rpc, header, pt, user):
     if config & ~(collateral_bit | debt_bit):
         raise ValueError("помимо выбранной пары в состоянии счёта есть другие активы")
     ltv, lt, bonus = coll[0] & 65535, (coll[0] >> 16) & 65535, (coll[0] >> 32) & 65535
+    emode = {}
     if category:
         bitmap, = call(POOL, "b0771dba", [category])
+        emode["emode_collateral_bitmap"] = bitmap
         if bitmap & (1 << coll[7]):
             ltv, lt, bonus = call(POOL, "b286f467", [category], 3)
+            emode.update(emode_ltv_bps=ltv, emode_lt_bps=lt, emode_bonus_bps=bonus)
     oracle = address(call(PROVIDER, "fca513a8")[0])
     pt_price, = call(oracle, "b3596f07", [token])
     usdc_price, = call(oracle, "b3596f07", [usdc])
@@ -88,8 +95,9 @@ def read_position(rpc, header, pt, user):
         debt, = call(address(loan[10]), "70a08231", [account])
         account_data = call(POOL, "bf92857c", [account], 6)
     source = address(call(oracle, "92bf2be0", [token])[0])
-    if token == int(SUSDE_JULY, 16) and source != JULY_ADAPTER:
-        raise ValueError(f"Неизвестный оракул Aave для PT-sUSDe-31JUL2025: {source}")
+    expected = VERIFIED_PT.get(address(token))
+    if expected and source != expected[0]:
+        raise ValueError(f"Неизвестный оракул Aave для PT {pt}: {source}")
     timestamp = int(header["timestamp"], 16)
     optional = (dict(account_hf=account_data[5], account_lt=account_data[3],
                      account_collateral=account_data[0], account_debt=account_data[1])
@@ -109,10 +117,9 @@ def read_position(rpc, header, pt, user):
                     raise ValueError("лог изменения ставки не принадлежит адаптеру или блоку")
                 words(event["data"], 2)
             optional.update(discount_rate_wad=rate, maturity=maturity, discount_updates=len(events))
-    if source == JULY_ADAPTER:
-        if ("discount_rate_wad" not in optional or token != int(SUSDE_JULY, 16) or
-                hashlib.sha256(bytes.fromhex(probe[2:])).hexdigest() != JULY_ADAPTER_SHA):
-            raise ValueError("Неизвестная реализация оракула PT-sUSDe-31JUL2025")
+    if expected:
+        if "discount_rate_wad" not in optional or hashlib.sha256(bytes.fromhex(probe[2:])).hexdigest() != expected[1]:
+            raise ValueError(f"Неизвестная реализация оракула PT {pt}")
         stable = address(call(source, "4ebdc284")[0])  # ASSET_TO_USD_AGGREGATOR
         proxy = address(call(stable, "4ebdc284")[0])  # PriceCapAdapterStable → Chainlink
         aggregator = address(call(proxy, "245a7bfc")[0])
@@ -129,9 +136,10 @@ def read_position(rpc, header, pt, user):
         frozen = bool((coll[0] | loan[0]) & (1 << 57))
         execution["opening_ltv_bps"] = ltv if not frozen and loan[0] & (1 << 58) else 0
         optional["execution"] = execution
-    return dict(**optional, event_sources=[oracle, source, address(coll[8]), address(loan[10])],
+    return dict(**optional, **emode, event_sources=[oracle, source, address(coll[8]), address(loan[10])],
                 number=int(header["number"], 16), hash=block_hash, parent=hex_input(header["parentHash"], 32),
                 timestamp=timestamp, implementation=impl, revision=revision,
+                liquidity_index_ray=coll[1], variable_borrow_index_ray=loan[3], emode_category=category,
                 collateral=collateral, debt=debt, pt_price=pt_price, usdc_price=usdc_price,
                 pt_unit=10**((coll[0] >> 48) & 255), debt_unit=10**((loan[0] >> 48) & 255),
                 lt_bps=lt if config & collateral_bit else 0, bonus_bps=bonus)

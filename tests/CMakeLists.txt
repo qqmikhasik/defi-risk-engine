@@ -50,6 +50,9 @@ add_test(NAME Aave.UpgradeHistory COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRE
 add_test(NAME Backtest.ResumesAfterSigkill COMMAND ${Python3_EXECUTABLE} -B
     ${CMAKE_CURRENT_SOURCE_DIR}/check_resume_cli.py $<TARGET_FILE:defi-risk-engine> ${PROJECT_SOURCE_DIR}/examples)
 add_test(NAME Aave.OracleHistory COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/aave_oracle_history_test.py)
+add_test(NAME ProtocolMorpho.EarlyMetaOracle COMMAND ${Python3_EXECUTABLE} -B
+    ${CMAKE_CURRENT_SOURCE_DIR}/check_early_meta.py $<TARGET_FILE:defi-risk-engine> $<TARGET_FILE:protocol_probe>)
+add_test(NAME Protocol.MarketInputs COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/market_input_reference_test.py)
 add_test(NAME ConsoleOutput.CommandLineContract COMMAND ${Python3_EXECUTABLE} -B
     ${CMAKE_CURRENT_SOURCE_DIR}/console_contract_test.py $<TARGET_FILE:defi-risk-engine> ${PROJECT_SOURCE_DIR}/examples)
 add_test(NAME Aave.Source COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/aave_source_test.py)

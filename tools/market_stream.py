@@ -19,7 +19,7 @@ import urllib.parse
 import urllib.request
 
 from network_checkpoint import NetworkCheckpoint
-from protocol_snapshot import MORPHO, MarketNotFound, Rpc, ZERO, hex_input, snapshot
+from protocol_snapshot import MORPHO, MarketNotFound, Rpc, UnsupportedOracle, ZERO, hex_input, snapshot
 
 
 READ_METHODS = {
@@ -175,8 +175,8 @@ class BlockStream:
             except RPC_ERRORS:
                 # Не подменяем отсутствующий MarketState ценой или старой ставкой.
                 pass
-            if result.get("oracle_type") == "ojo_pt_feed":
-                # Снимок Ojo уже содержит наблюдения своего рынка и обе цепочки фидов.
+            if "twap_cumulative_now" in result:
+                # Составные оракулы уже прочитали наблюдения именно своего рынка.
                 return result
         if self.read_snapshot is snapshot and result.get("oracle_type") == "pendle_pt_to_asset_twap":
             try:
@@ -563,10 +563,13 @@ def wire_event(event):
             field(implied_rate),
             *(field(snapshot.get(key)) for key in TWAP_FIELDS),
             *([field(snapshot.get("reserve_price")), field(snapshot.get("switch_at"))]
-              if (snapshot.get("switch_at") is not None or snapshot.get("oracle_type") == "ojo_pt_feed"
+              if (snapshot.get("switch_at") is not None or snapshot.get("oracle_type") in ("ojo_pt_feed", "meta_pendle_twap")
                   or snapshot.get("linear_numerator") is not None) else []),
             *([field(snapshot["linear_numerator"]), field(snapshot["linear_denominator"])]
               if snapshot.get("linear_numerator") is not None else []),
+            *([field(snapshot["meta_backup_numerator"]), field(snapshot["meta_backup_denominator"]),
+               "primary" if snapshot["meta_active"] == snapshot["meta_primary"] else "backup"]
+              if snapshot.get("oracle_type") == "meta_pendle_twap" else []),
             *([field(snapshot.get(key)) for key in HYBRID_FIELDS]
               if snapshot.get("oracle_type") == "ojo_pt_feed" else [])]
 
@@ -671,7 +674,7 @@ def main():
             serve_live(options)
     except (KeyboardInterrupt, BrokenPipeError):
         return 0
-    except (OSError, ValueError, TypeError, KeyError) as error:
+    except (UnsupportedOracle, OSError, ValueError, TypeError, KeyError) as error:
         print(f"Ошибка источника рынка: {error}", file=sys.stderr)
         return 1
     return 0
