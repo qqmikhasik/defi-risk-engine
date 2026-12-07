@@ -19,6 +19,8 @@ include(GoogleTest)
 gtest_discover_tests(morpho_position_test)
 
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+add_test(NAME Aave.Source COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/aave_source_test.py)
+add_test(NAME Aave.CommandLine COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_CURRENT_SOURCE_DIR}/aave_cli_test.py $<TARGET_FILE:defi-risk-engine>)
 add_test(NAME Network.CommandLineReplay COMMAND ${Python3_EXECUTABLE} -B
     ${CMAKE_CURRENT_SOURCE_DIR}/check_network_cli.py $<TARGET_FILE:defi-risk-engine>)
 add_test(NAME Network.StreamRecovery COMMAND ${Python3_EXECUTABLE} -B
@@ -27,6 +29,8 @@ set_tests_properties(Network.StreamRecovery PROPERTIES WORKING_DIRECTORY ${PROJE
 add_executable(protocol_probe protocol_probe.cpp)
 target_link_libraries(protocol_probe PRIVATE defi_risk_core)
 target_compile_options(protocol_probe PRIVATE ${DRE_WARNINGS})
+add_test(NAME Backtest.ExcludesTradesFromOrphanBranch COMMAND ${Python3_EXECUTABLE}
+    ${CMAKE_CURRENT_SOURCE_DIR}/check_rate_branch.py $<TARGET_FILE:protocol_probe> ${PROJECT_SOURCE_DIR}/examples)
 add_test(NAME ProtocolMorpho.ArchivePositions COMMAND ${Python3_EXECUTABLE}
     ${CMAKE_CURRENT_SOURCE_DIR}/protocol_history_test.py $<TARGET_FILE:protocol_probe>)
 

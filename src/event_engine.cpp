@@ -430,17 +430,32 @@ void EventEngine::apply_market(const Event& event, State& state, EventResult& re
     } else {
         state.position.debt = state.position.debt + event.accrued_debt;
     }
-    if (event.liquidated_debt == 0 && event.seized_collateral == 0 && !event.fully_liquidated) {
+    auto repaid=event.liquidated_debt;
+    auto seized=event.seized_collateral;
+    bool full=event.fully_liquidated;
+    if (!full && repaid==0 && seized==0 && !state.maturing && event.morpho_lltv_wad && event.observed_oracle_price) {
+        const UInt256 wad("1000000000000000000"), scale("1000000000000000000000000000000000000");
+        const UInt256 value=state.position.collateral * *event.observed_oracle_price / scale;
+        if (state.position.debt > value * *event.morpho_lltv_wad / wad) {
+            repaid=state.position.debt;
+            if (state.position.borrow_shares && event.morpho_borrow_index)
+                seized=morpho_seized_collateral(*event.morpho_borrow_index,*state.position.borrow_shares,
+                    state.position.collateral,*event.observed_oracle_price,*event.morpho_lltv_wad);
+            else seized=morpho_seized_for_assets(repaid,state.position.collateral,*event.observed_oracle_price,
+                                                 *event.morpho_lltv_wad);
+            full=true;
+        }
+    }
+    if (repaid == 0 && seized == 0 && !full) {
         return;
     }
-    if (event.liquidated_debt > state.position.debt ||
-        event.seized_collateral > state.position.collateral) {
+    if (repaid > state.position.debt || seized > state.position.collateral) {
         throw std::invalid_argument("Размер ликвидации превышает долг или залог");
     }
     const Position before = state.position;
-    state.position.collateral = before.collateral - event.seized_collateral;
-    state.position.debt = before.debt - event.liquidated_debt;
-    state.position.open = !event.fully_liquidated &&
+    state.position.collateral = before.collateral - seized;
+    state.position.debt = before.debt - repaid;
+    state.position.open = !full &&
                           (state.position.collateral != 0 || state.position.debt != 0);
     apply_morpho_trade(before, state.position, event.morpho_borrow_index);
     result.operations.push_back({OperationKind::liquidation, std::nullopt, before, state.position,
@@ -510,6 +525,16 @@ void EventEngine::decide(const Event& event, State& state, EventResult& result) 
     }
 
     result.decision = choose_action(state.position, *risk, event, result.exit_quote);
+    if ((result.decision->action == Action::reduce_leverage ||
+         result.decision->action == Action::increase_leverage) && result.decision->debt_amount == 0) {
+        result.observed_risk = ObservedRisk{risk->ltv,risk->health_factor.value_or(0),risk->upper,
+            risk->probability_available ? std::optional<double>{risk->liquidation_probability} : std::nullopt,
+            "Нет подтверждённого ненулевого объёма для ребалансировки"};
+        result.status=EventStatus::paused;
+        add_reason(result,"Ребалансировка отложена: объём, достижимый по котировкам, не определён");
+        result.decision.reset();
+        return;
+    }
     auto execution = execution_.on_decision(event, *result.decision);
     result.recommendation = std::move(execution.recommendation);
     if (execution.order) {

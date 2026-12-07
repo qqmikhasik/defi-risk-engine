@@ -630,6 +630,7 @@ int run_market(const RunSettings& settings, bool replay) {
                            event, exit, observed_forecast);
     }, position, source.start);
 
+    bool natural_end=false;
     while (!stop_requested()) {
         std::optional<Event> event;
         try {
@@ -638,6 +639,7 @@ int run_market(const RunSettings& settings, bool replay) {
             break;
         }
         if (!event || stop_requested()) {
+            natural_end=!event && !stop_requested();
             break;
         }
         source.update_virtual_position(*event, engine.position());
@@ -687,6 +689,12 @@ int run_market(const RunSettings& settings, bool replay) {
         std::cout << std::flush;
         if (!replay && settings.mode == "paper-trading" && !result.position.open) {
             break;
+        }
+    }
+    if (replay && natural_end) {
+        if (const auto last=engine.finish()) {
+            journal.append(*last);
+            console.append(*last);
         }
     }
     const auto report = journal.finish();

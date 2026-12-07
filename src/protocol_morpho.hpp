@@ -46,6 +46,9 @@ UInt256 morpho_borrow_shares_up(UInt256 assets, UInt256 total_assets, UInt256 to
 /// Доли, погашенные при выплате заданного числа минимальных единиц.
 UInt256 morpho_repay_shares_down(UInt256 assets, UInt256 total_assets, UInt256 total_shares);
 
+/// Объём залога за погашение заданной суммы активов с учётом дисконта ликвидации.
+UInt256 morpho_seized_for_assets(UInt256 repaid, UInt256 collateral, UInt256 price, UInt256 lltv_wad);
+
 /// PT, изымаемые при полном погашении долговых долей ликвидатором (FR-POS-06).
 /// Результат ограничен фактическим залогом и выражен в минимальных единицах PT.
 UInt256 morpho_seized_collateral(const MorphoMarket& market, UInt256 borrow_shares,

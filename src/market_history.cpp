@@ -76,6 +76,7 @@ MarketHistory::MarketHistory(const Dataset& data, const RunSettings& settings) :
         "d.issue,d.ancestor,l.accrued,l.liquidated,l.seized FROM delivery d JOIN blocks b ON b.hash=d.hash "
         "LEFT JOIN logs l ON l.hash=d.hash AND l.log_index=d.log_index ";
     auto order = data.meta("order");
+    delivery_order_ = order == "delivery";
     if (order != "delivery" && order != "historical") throw std::invalid_argument("Неизвестный порядок входных событий");
     records_ = data.query((query + (order == "delivery" ? "ORDER BY d.sequence" :
         "ORDER BY b.number,(d.kind='end_block'),d.log_index,d.sequence")).c_str());
@@ -122,6 +123,25 @@ std::optional<MarketObservation> MarketHistory::observation(const BlockRef& ref)
 }
 bool MarketHistory::uses_twap() const { return twap_; }
 
+std::vector<RateTrade> MarketHistory::rates_at(const BlockRef& ref,std::int64_t since) const {
+    // Фиксированная история имеет одну каноническую ветвь. При повторе потока
+    // после реорганизации набор хранит также логи отброшенных блоков.
+    const std::string source=delivery_order_ ?
+        "WITH RECURSIVE chain(number,hash,parent) AS ("
+        "SELECT number,hash,parent FROM blocks WHERE hash=?1 UNION ALL "
+        "SELECT b.number,b.hash,b.parent FROM blocks b JOIN chain c ON c.parent=b.hash AND b.number=c.number-1),"
+        "available AS (SELECT r.* FROM rate_trades r JOIN chain c ON c.hash=r.hash AND c.number=r.number) " :
+        "WITH available AS (SELECT * FROM rate_trades WHERE number<=CAST(?1 AS INTEGER)) ";
+    auto query=source+"SELECT timestamp,rate_wad FROM available WHERE timestamp<=CAST(?2 AS INTEGER) AND "
+        "(timestamp>=CAST(?3 AS INTEGER) OR timestamp=(SELECT MAX(timestamp) FROM available "
+        "WHERE timestamp<CAST(?3 AS INTEGER))) ORDER BY number,log_index";
+    auto rows=data_.query(query.c_str(),{delivery_order_?ref.hash:std::to_string(ref.number),
+                                        std::to_string(ref.timestamp),std::to_string(since)});
+    std::vector<RateTrade> trades;
+    for (const auto& r:rows) trades.push_back({std::stoll(field(r,0)),real(UInt256(field(r,1)))/1e18});
+    return trades;
+}
+
 std::optional<MarketForecast> MarketHistory::forecast(const Position& p,const Event& e,const MarketObservation& o) {
     if (!twap_) return {};
     const bool trade=!data_.query("SELECT 1 FROM rate_trades WHERE hash=? LIMIT 1", {e.block.hash}).empty();
@@ -130,14 +150,8 @@ std::optional<MarketForecast> MarketHistory::forecast(const Position& p,const Ev
                                 frontier_hash_ != e.block.parent_hash;
     if (!last_forecast_ || changed_branch || twap_forecast_due(e.block.timestamp,forecast_at_,trade)) {
         const auto since=e.block.timestamp-window_seconds_;
-        const auto rows=data_.query("SELECT timestamp,rate_wad FROM rate_trades WHERE "
-            "number<=CAST(? AS INTEGER) AND timestamp<=CAST(? AS INTEGER) "
-            "AND (timestamp>=CAST(? AS INTEGER) OR timestamp=(SELECT MAX(timestamp) FROM rate_trades WHERE "
-            "timestamp<CAST(? AS INTEGER))) ORDER BY number,log_index",
-            {std::to_string(e.block.number),std::to_string(e.block.timestamp),std::to_string(since),std::to_string(since)});
-        if (rows.empty() || std::stoll(field(rows.front(),0))>since) return {};
-        std::vector<RateTrade> trades;
-        for (const auto& r:rows) trades.push_back({std::stoll(field(r,0)),real(UInt256(field(r,1)))/1e18});
+        auto trades=rates_at(e.block,since);
+        if (trades.empty() || trades.front().timestamp>since) return {};
         const auto seconds=data_.query("SELECT duration FROM pendle_twap WHERE hash=?",{e.block.hash});
         if (seconds.empty()) return {};
         TwapRiskInput inputs{trades,e.block.timestamp,maturity_,std::stoll(field(seconds[0],0)),real(o.lltv_wad)/1e18};
@@ -171,6 +185,7 @@ std::optional<Event> MarketHistory::next() {
         if (auto o = observation(e.block)) {
             e.costs = o->costs;
             e.observed_oracle_price = o->oracle;
+            e.morpho_lltv_wad = o->lltv_wad;
         }
         else if (e.issue == DataIssue::none) e.issue = DataIssue::missing_data;
     }

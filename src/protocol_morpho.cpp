@@ -77,13 +77,16 @@ UInt256 morpho_seized_collateral(const MorphoMarket& market, UInt256 borrow_shar
 
 UInt256 morpho_seized_collateral(const MorphoBorrowIndex& index, UInt256 borrow_shares,
                                  UInt256 collateral, UInt256 oracle_price, UInt256 lltv_wad) {
+    const auto repaid = borrow_shares * (index.total_assets + 1) / (index.total_shares + kVirtualShares);
+    return morpho_seized_for_assets(repaid,collateral,oracle_price,lltv_wad);
+}
+
+UInt256 morpho_seized_for_assets(UInt256 repaid,UInt256 collateral,UInt256 oracle_price,UInt256 lltv_wad) {
     if (lltv_wad >= kWad) throw std::invalid_argument("LLTV Morpho должен быть меньше 1");
-    if (borrow_shares == 0) return 0;
+    if (repaid == 0) return 0;
     if (oracle_price == 0) return collateral;  // Ликвидация с указанием изымаемого залога.
     const auto denominator = kWad - UInt256(300000000000000000ULL) * (kWad - lltv_wad) / kWad;
     const auto incentive = std::min(UInt256(1150000000000000000ULL), kWad * kWad / denominator);
-    const auto repaid = borrow_shares * (index.total_assets + 1)
-                        / (index.total_shares + kVirtualShares);
     return std::min(collateral, (repaid * incentive / kWad) * kOracleScale / oracle_price);
 }
 

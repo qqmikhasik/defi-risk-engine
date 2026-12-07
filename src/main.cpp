@@ -8,6 +8,7 @@
 #include <string_view>
 #include <system_error>
 
+#include "aave_run.hpp"
 #include "morpho_position.hpp"
 #include "run_backtest.hpp"
 #include "network_run.hpp"
@@ -40,6 +41,10 @@ int main(int argc, char* argv[]) {
                 throw std::invalid_argument("Использование: defi-risk-engine --config <файл> [--step]");
             const auto settings = defi_risk::read_settings(argv[2]);
             defi_risk::install_stop_signals();
+            if (defi_risk::is_aave_market(settings.market)) {
+                if (argc == 4) throw std::invalid_argument("--step недоступен для источника Aave");
+                return defi_risk::run_aave(settings);
+            }
             if (settings.mode == "backtest" && settings.recording.empty())
                 return defi_risk::run_backtest(settings, argc == 4);
             if (argc == 4) throw std::invalid_argument("--step доступен для фиксированного SQLite");

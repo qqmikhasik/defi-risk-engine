@@ -85,6 +85,7 @@ struct Event {
     std::optional<Position> observed_position;  ///< Фактическая позиция live.
     Costs costs;                                ///< Расходы операции на текущем блоке.
     std::optional<MorphoBorrowIndex> morpho_borrow_index{};  ///< Индекс долга на блоке события.
+    std::optional<UInt256> morpho_lltv_wad{}; ///< LLTV виртуальной позиции для проверки ликвидации.
     std::optional<UInt256> observed_oracle_price{}; ///< price() Morpho в масштабе 10^36.
     std::optional<UInt256> observed_log_implied_rate_wad{}; ///< ln implied rate, WAD.
 };

@@ -1,5 +1,6 @@
 /// @file Подача исторических целых значений в FR-POS-01/К1, результат для независимой сверки.
 #include "protocol_morpho.hpp"
+#include "market_history.hpp"
 #include "protocol_oracle.hpp"
 
 #include <iostream>
@@ -10,6 +11,16 @@ int main(int argc, char* argv[]) {
     using defi_risk::UInt256;
 
     try {
+        if (argc == 6 && std::string(argv[1]) == "rates") {
+            defi_risk::Dataset db(argv[2]);
+            defi_risk::RunSettings settings;
+            settings.market=db.meta("market");
+            settings.has_depeg=true;
+            defi_risk::MarketHistory market(db,settings);
+            defi_risk::BlockRef ref{std::stoull(argv[4]),argv[3],"",std::stoll(argv[5])};
+            for (auto rate:market.rates_at(ref,ref.timestamp-1000)) std::cout << rate.log_implied_rate << '\n';
+            return 0;
+        }
         if (argc == 11 && std::string(argv[1]) == "oracle") {
             const defi_risk::PendleTwap state{UInt256(argv[2]), UInt256(argv[3]),
                 static_cast<std::uint32_t>(std::stoul(argv[4])), std::stoull(argv[5]),

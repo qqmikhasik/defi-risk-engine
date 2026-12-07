@@ -38,6 +38,8 @@ public:
     BlockRef start() const;
     /// Вид оракула, распознанный при импорте.
     bool uses_twap() const;
+    /// Сделки принятой ветви до блока включительно и известное значение на старте окна.
+    std::vector<RateTrade> rates_at(const BlockRef&, std::int64_t since) const;
     /// Рыночный прогноз для текущего LTV по истории, доступной к этому блоку.
     std::optional<MarketForecast> forecast(const Position&, const Event&, const MarketObservation&);
     /// Время погашения выбранного рынка.
@@ -47,7 +49,7 @@ private:
     std::vector<DbRow> records_;
     std::size_t cursor_{};
     std::int64_t maturity_{};
-    bool synthetic_{}, twap_{};
+    bool synthetic_{}, twap_{}, delivery_order_{};
     double epsilon_{};
     std::int64_t window_seconds_{};
     std::optional<TwapRiskResult> last_forecast_;
