@@ -720,6 +720,10 @@ int run_market(const RunSettings& settings, bool replay) {
         std::cout << "Факторы риска Ojo: implied rate Pendle и ставка линейного дисконта.\n";
     } else {
         console.morpho_risk_factor(initial.uses_twap());
+        if (!initial.uses_twap() && initial.risk) {
+            console.depeg_table(finite_number(initial.lltv.str(), "LLTV") / 1e18,
+                                initial.risk->stress_rate, initial.risk->switch_seconds);
+        }
     }
 
     std::unique_ptr<Execution> execution;

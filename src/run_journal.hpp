@@ -80,6 +80,9 @@ public:
     /// @brief Называет главный фактор риска для TWAP или линейного дисконта Morpho (FR-RISK-06/К2).
     void morpho_risk_factor(bool uses_twap) const;
 
+    /// Выводит верхний LTV при четырёх размерах depeg для линейного оракула (FR-RISK-15).
+    void depeg_table(double liquidation_threshold, double stress_rate, double switch_seconds) const;
+
     /// @brief Выводит предупреждения, действия и периодические строки состояния.
     void append(const EventResult& result);
 

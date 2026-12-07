@@ -20,6 +20,30 @@ def position(collateral, debt, revision=12, implementation=None):
 
 
 class AaveTest(unittest.TestCase):
+    def test_backup_rpc_retains_pinned_request(self):
+        from unittest.mock import patch
+        from aave_source import AaveRpc
+
+        calls = []
+        block = {"blockHash": "0x" + "12" * 32, "requireCanonical": True}
+        query = [{"to": POOL, "data": "0x12345678"}, block]
+
+        def read(node, method, params):
+            calls.append((node.url, method, params))
+            if method == "eth_chainId":
+                return "0x5" if node.url == "foreign" else "0x1"
+            if node.url == "first":
+                raise ConnectionError("Отключение")
+            return "0x42"
+
+        with patch("aave_source.AaveNode.read", read):
+            rpc = AaveRpc("first,foreign,last")
+            self.assertEqual(rpc.read("eth_call", query), "0x42")
+            self.assertEqual(rpc.read("eth_call", query), "0x42")
+        self.assertEqual([url for url, method, _ in calls if method == "eth_call"],
+                         ["first", "last", "last"])
+        self.assertTrue(all(params == query for _, method, params in calls if method == "eth_call"))
+
     def test_partial_network_delivery_resumes_with_canonical_ancestor(self):
         from tempfile import TemporaryDirectory
         from unittest.mock import patch

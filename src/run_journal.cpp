@@ -6,6 +6,7 @@
 
 #include "run_settings.hpp"
 #include "risk_model.hpp"
+#include "risk_corridor.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -754,6 +755,14 @@ void ConsoleOutput::legend() const {
 
 void ConsoleOutput::morpho_risk_factor(bool uses_twap) const {
     output_ << (uses_twap ? "Фактор риска: implied rate Pendle.\n" : "Фактор риска: рост долга и depeg.\n");
+}
+
+void ConsoleOutput::depeg_table(double liquidation_threshold, double stress_rate, double switch_seconds) const {
+    const double growth = borrow_growth(stress_rate, switch_seconds);
+    output_ << "Верхняя граница LTV по сценарию:\n";
+    for (double depeg : {.01, .02, .05, .10}) {
+        output_ << "depeg=" << depeg << " L_U=" << linear_upper_ltv(liquidation_threshold, depeg, growth) << '\n';
+    }
 }
 
 void ConsoleOutput::append(const EventResult& result) {

@@ -266,7 +266,7 @@ def print_row(row, mode, synthetic=False):
     print(*fields, sep="\t", flush=True)
 
 
-class AaveRpc(Rpc):
+class AaveNode(Rpc):
     @staticmethod
     def result(response, req_id, method):
         error = response.get("error", {})
@@ -283,6 +283,47 @@ class AaveRpc(Rpc):
             if exc.code in (408, 429) or exc.code >= 500:
                 raise
             raise ValueError(f"Узел отказал в чтении Aave, HTTP {exc.code}") from exc
+
+
+class AaveRpc:
+    """FR-DATA-08. Переключает чтение на доступный узел той же сети Ethereum."""
+
+    def __init__(self, urls):
+        addresses = [url.strip() for url in urls.split(",")]
+        if not all(addresses):
+            raise ValueError("Пустой адрес RPC Aave")
+        self.nodes = [AaveNode(url) for url in addresses]
+        self.current = 0
+        self.chains = {}
+
+    def _read(self, method, *args):
+        for offset in range(len(self.nodes)):
+            index = (self.current + offset) % len(self.nodes)
+            node = self.nodes[index]
+            try:
+                if index not in self.chains:
+                    self.chains[index] = int(node.read("eth_chainId", []), 16)
+                if self.chains[index] != 1:
+                    continue
+                if method == "read" and args == ("eth_chainId", []):
+                    result = "0x1"
+                else:
+                    result = getattr(node, method)(*args)
+            except (OSError, http.client.IncompleteRead):
+                continue
+            if self.current != index:
+                print(f"Чтение Aave продолжено через узел RPC №{index + 1}", file=sys.stderr, flush=True)
+            self.current = index
+            return result
+        if len(self.chains) == len(self.nodes) and 1 not in self.chains.values():
+            raise ValueError("Среди узлов Aave нет Ethereum Core")
+        raise ConnectionError("Нет доступного узла Aave в сети Ethereum")
+
+    def read(self, method, params):
+        return self._read("read", method, params)
+
+    def batch(self, calls):
+        return self._read("batch", calls)
 
 
 def stream(rpc, pt, account, pause=time.sleep, headers=None, interrupted=False):

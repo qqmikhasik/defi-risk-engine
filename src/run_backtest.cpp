@@ -2,7 +2,6 @@
 /// @brief FR-MODE-01/05/06, FR-POS-01, FR-RISK-15, FR-OUT-02…04. Общий запуск backtest.
 #include "run_backtest.hpp"
 #include "market_history.hpp"
-#include "risk_corridor.hpp"
 #include "run_journal.hpp"
 #include <cerrno>
 #include <csignal>
@@ -61,10 +60,10 @@ int run_backtest(const RunSettings& settings, bool step) {
     if (context.provenance == "historical_simulated_execution")
         std::cout << "Блоки Ethereum. Открытие, расходы и недостающие котировки синтетические.\n";
     console.morpho_risk_factor(source.uses_twap());
-    if (!source.uses_twap()) std::cout << "Верхняя граница LTV по сценарию:\n";
-    if (!source.uses_twap()) for (double x : {.01,.02,.05,.10})
-        std::cout << "depeg=" << x << " L_U=" << linear_upper_ltv(std::stod(observation->lltv_wad.str())/1e18,
-            x,borrow_growth(observation->stress_rate,observation->switch_seconds)) << '\n';
+    if (!source.uses_twap()) {
+        console.depeg_table(std::stod(observation->lltv_wad.str()) / 1e18,
+                            observation->stress_rate, observation->switch_seconds);
+    }
     SimulatedExecution execution;
     EventEngine engine(source,execution,[&](const Position& pos,const Event& event,const std::optional<ExitQuote>& q){
         return linear_risk(source,settings,pos,event,q);

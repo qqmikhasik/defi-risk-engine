@@ -143,6 +143,8 @@ def check_settings(binary, examples, directory, environment):
 
         result = run_config(binary, run_dir, settings, environment)
         assert result.returncode == 0, (mode, result.stdout, result.stderr)
+        table = [line.split()[0] for line in result.stdout.splitlines() if line.startswith("depeg=")]
+        assert table == ["depeg=0.01", "depeg=0.02", "depeg=0.05", "depeg=0.1"], (mode, table)
         with gzip.open(run_dir / "decisions.jsonl.gz", "rt", encoding="utf-8") as journal:
             header_record = json.loads(next(journal))
         assert header_record["settings"] == {
