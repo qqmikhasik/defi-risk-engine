@@ -170,6 +170,14 @@ struct TwapWindowScore {
     double mean_loss;    ///< Среднее по прогнозам и двум уровням квантилей.
 };
 
+/// @brief Прогноз и наблюдавшийся максимум на одном отложенном горизонте (FR-RISK-07/К3).
+struct TwapValidationForecast {
+    std::int64_t origin;  ///< Начало трёхчасового прогноза, Unix-секунды.
+    double observed;      ///< Фактический максимум средней ставки за следующие три часа.
+    double q99;           ///< Предсказанный квантиль уровня 0,99.
+    double q999;          ///< Предсказанный квантиль уровня 0,999.
+};
+
 /// @brief Результаты выбора окна и проверки превышений на более позднем участке.
 struct TwapCalibrationAssessment {
     std::array<TwapWindowScore, 4> training_scores;  ///< Потери для окон 1, 3, 7 и 14 суток.
@@ -179,6 +187,12 @@ struct TwapCalibrationAssessment {
     std::size_t q999_exceedances;                    ///< Число превышений квантиля 0,999.
     std::optional<bool> q99_binomial_compatible;     ///< Двусторонняя проверка уровня 5% для 0,01.
     std::optional<bool> q999_binomial_compatible;    ///< Двусторонняя проверка уровня 5% для 0,001.
+    std::vector<TwapValidationForecast> validation_forecasts;  ///< Отложенные прогнозы для сверки.
+
+    /// @brief Оба уровня прошли проверку на непересекающихся прогнозах.
+    bool passed() const {
+        return q99_binomial_compatible.value_or(false) && q999_binomial_compatible.value_or(false);
+    }
 };
 
 /// @brief Сравнение окон на одинаковых моментах и проверка на отдельном участке (К3).

@@ -163,10 +163,14 @@ bool run_case(const SyntheticCase& fixture) {
     constexpr double kLltv = 0.915;
     constexpr double kTolerance = 0.01;
     constexpr auto kEventId = 0xf215bb02ULL;
-    const std::int64_t count = fixture.pareto ? 30 : 1;
+    // Две одинаковые сделки задают и интенсивность, и постоянную ставку
+    // на всём окне оракула 900 с даже при 100 сделках в сутки.
+    const std::int64_t count = fixture.pareto ? 30 : 2;
     const std::int64_t calibration_start = kDay - count * (kDay / fixture.trades_per_day);
     const std::int64_t last_trade = kDay - fixture.window - 1;
-    std::vector<RateTrade> trades{{0, fixture.previous_rate}};
+    const double fixed_jump = fixture.current_rate - fixture.previous_rate;
+    const double starting_rate = fixture.pareto ? fixture.previous_rate : fixture.previous_rate - fixed_jump;
+    std::vector<RateTrade> trades{{0, starting_rate}};
     if (fixture.pareto) {
         for (std::int64_t index = 1; index <= count; ++index) {
             const auto timestamp = calibration_start + (last_trade - calibration_start) * index / count;
@@ -174,6 +178,7 @@ bool run_case(const SyntheticCase& fixture) {
             trades.push_back({timestamp, trades.back().log_implied_rate + change});
         }
     } else {
+        trades.push_back({calibration_start + 1, fixture.previous_rate});
         trades.push_back({last_trade, fixture.current_rate});
     }
     const auto model = calibrate_twap_jumps(trades, calibration_start, kDay);
@@ -188,6 +193,7 @@ bool run_case(const SyntheticCase& fixture) {
 
     std::cout << "synthetic_trades_per_day=" << fixture.trades_per_day
               << " jump_model=" << (fixture.pareto ? "pareto" : "fixed")
+              << " twap_seconds=" << fixture.window
               << " paths=" << config.paths << " reference_paths=" << kReferencePaths
               << " reference_ltv=[" << lower << "," << upper << "]\n"
               << "seed,upper_ltv,seconds,within_tolerance\n";
@@ -220,9 +226,11 @@ int main() {
         return 2;
     }
     // Фиксированные параметры синтетических наборов и генераторов заданы до запуска.
-    constexpr std::array cases{defi_risk::SyntheticCase{40, 480, 180, 0.06, 0.075},
-                               defi_risk::SyntheticCase{100, 120, 90, 0.08, 0.10},
-                               defi_risk::SyntheticCase{100, 120, 180, 0.125, 0.1796875, true}};
+    // Окно PT-sUSDe 31Jul2025 подтверждено архивом data/protocol_morpho/oracle-v1.jsonl.
+    constexpr std::int64_t kTwapSeconds = 900;
+    constexpr std::array cases{defi_risk::SyntheticCase{40, kTwapSeconds, 180, 0.06, 0.075},
+                               defi_risk::SyntheticCase{100, kTwapSeconds, 90, 0.08, 0.10},
+                               defi_risk::SyntheticCase{100, kTwapSeconds, 180, 0.125, 0.1796875, true}};
     std::cout << std::setprecision(10);
     bool passed = true;
     for (const auto& fixture : cases) {

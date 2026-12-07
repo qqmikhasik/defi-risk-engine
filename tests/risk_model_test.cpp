@@ -126,6 +126,26 @@ TEST(TwapWindowAssessment, VerifiesAgainstTheObservedFutureRate) {
     EXPECT_EQ(result.q999_exceedances, 1U);
     EXPECT_EQ(result.q99_binomial_compatible, false);
     EXPECT_EQ(result.q999_binomial_compatible, false);
+    EXPECT_FALSE(result.passed());
+    ASSERT_EQ(result.validation_forecasts.size(), 1U);
+    const auto& forecast = result.validation_forecasts.front();
+    EXPECT_EQ(forecast.origin, validation.front());
+    EXPECT_DOUBLE_EQ(forecast.observed, 0.5);
+    EXPECT_DOUBLE_EQ(forecast.q99, 0.125);
+    EXPECT_DOUBLE_EQ(forecast.q999, 0.125);
+}
+
+TEST(TwapWindowAssessment, RequiresBothAvailableLevelsToPass) {
+    TwapCalibrationAssessment assessment{};
+    EXPECT_FALSE(assessment.passed());
+    assessment.q99_binomial_compatible = true;
+    EXPECT_FALSE(assessment.passed());
+    assessment.q999_binomial_compatible = false;
+    EXPECT_FALSE(assessment.passed());
+    assessment.q999_binomial_compatible = true;
+    EXPECT_TRUE(assessment.passed());
+    assessment.q99_binomial_compatible = false;
+    EXPECT_FALSE(assessment.passed());
 }
 
 TEST(TwapWindowAssessment, RequiresLaterCompleteValidationHistory) {
