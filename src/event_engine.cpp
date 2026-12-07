@@ -12,6 +12,10 @@
 
 namespace defi_risk {
 
+Costs Costs::operator+(const Costs& other) const {
+    return {protocol_fee + other.protocol_fee, gas + other.gas, slippage + other.slippage};
+}
+
 NetUsdc::NetUsdc(const UInt256& assets, const UInt256& due)
     : deficit_(assets < due), magnitude_(deficit_ ? due - assets : assets - due) {}
 
@@ -74,10 +78,6 @@ bool is_decision_boundary(EventKind kind) {
     return kind == EventKind::end_block || kind == EventKind::recovered;
 }
 
-Costs add_costs(const Costs& a, const Costs& b) {
-    return {a.protocol_fee + b.protocol_fee, a.gas + b.gas, a.slippage + b.slippage};
-}
-
 UInt256 fixed_cost(const Costs& costs) {
     // Проскальзывание уже уменьшило выход, зафиксированный котировкой.
     return costs.protocol_fee + costs.gas;
@@ -126,6 +126,7 @@ std::optional<UInt256> quote_leg(EventSource& source, const QuoteRequest& reques
     }
     const QuoteResponse response = source.quote(request);
     if (response.amount_out) {
+        quote.included_costs = quote.included_costs + response.included_costs;
         return response.amount_out;
     }
     if (!allows_fallback || !response.pool_missing || !response.oracle_amount_out ||
@@ -197,7 +198,7 @@ Operation close_with_quote(const Event& event, const Position& position,
         return unchanged(OperationKind::cancelled, order, position,
                          "Выручки и свободных USDC недостаточно для закрытия");
     }
-    return {kind, order, position, {0, 0, available - due, false}, event.costs,
+    return {kind, order, position, {0, 0, available - due, false}, event.costs + path.quote->included_costs,
             std::move(path.quote), order ? "Позиция закрыта продажей PT" : "PT выкуплены по номиналу"};
 }
 
@@ -220,7 +221,7 @@ Operation reduce_leverage(EventSource& source, const Event& event, const Positio
     Position after{position.collateral - order.collateral_amount,
                    position.debt - order.debt_amount, available - due, true};
     after.open = after.collateral != 0 || after.debt != 0;
-    return {OperationKind::executed, order, position, std::move(after), event.costs,
+    return {OperationKind::executed, order, position, std::move(after), event.costs + path.quote->included_costs,
             std::move(path.quote), "Долг и залог уменьшены"};
 }
 
@@ -245,7 +246,7 @@ Operation increase_leverage(EventSource& source, const Event& event, const Posit
     }
     Position after{position.collateral + *path.quote->pt_amount,
                    position.debt + order.debt_amount, available - fees - trade_size, true};
-    return {OperationKind::executed, order, position, std::move(after), event.costs,
+    return {OperationKind::executed, order, position, std::move(after), event.costs + path.quote->included_costs,
             std::move(path.quote), "Заём увеличен, купленные PT внесены в залог"};
 }
 
@@ -304,6 +305,7 @@ Decision choose_action(const Position& position, const RiskAssessment& risk,
         decision.collateral_amount = risk.reduce_collateral.value_or(UInt256{});
     } else if (decision.exit_usdc && risk.hold_usdc && *decision.exit_usdc > *risk.hold_usdc) {
         decision.action = Action::close;
+        decision.costs = event.costs + quote->included_costs;
         decision.reason = "Досрочный выход даёт больше USDC, чем удержание до погашения";
         decision.debt_amount = position.debt;
         decision.collateral_amount = position.collateral;
@@ -493,7 +495,7 @@ void EventEngine::settle(const Event& event, State& state, EventResult& result) 
             if (redemption->kind == OperationKind::redemption) {
                 apply_morpho_trade(state.position, redemption->after, event.morpho_borrow_index);
                 state.position = redemption->after;
-                state.costs = add_costs(state.costs, redemption->costs);
+                state.costs = state.costs + redemption->costs;
             } else {
                 add_reason(result, redemption->reason);
             }
@@ -509,7 +511,7 @@ void EventEngine::settle(const Event& event, State& state, EventResult& result) 
         : execution_.execute(source_, event, state.position, *state.pending);
     if (outcome.kind == OperationKind::executed) {
         apply_morpho_trade(state.position, outcome.after, event.morpho_borrow_index);
-        state.costs = add_costs(state.costs, outcome.costs);
+        state.costs = state.costs + outcome.costs;
         state.position = outcome.after;
     }
     result.operations.push_back(std::move(outcome));

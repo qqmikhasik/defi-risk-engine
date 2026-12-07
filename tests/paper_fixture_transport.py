@@ -23,6 +23,7 @@ QUOTE_SELECTORS = {
     "redeem_pt": "0xfeed0005",
 }
 ENDPOINT = "/synthetic-paper-fixture"
+LIVE_ACCOUNT = "0x" + "15" * 20
 
 
 def call(node, block_hash, payload):
@@ -33,8 +34,8 @@ def call(node, block_hash, payload):
 
 
 def read_snapshot(node, market, account, number):
-    if market != MARKET or account != ZERO:
-        raise ValueError("Синтетический источник использует только виртуальную позицию")
+    if market != MARKET or account not in (ZERO, LIVE_ACCOUNT):
+        raise ValueError("Синтетический источник использует только контрольный рынок и счёт")
     header = node.read("eth_getBlockByNumber", [hex(number), False])
     result = call(node, header["hash"], SNAPSHOT)
     if result["oracle_type"] != "synthetic-linear":
@@ -51,22 +52,24 @@ class FixtureStream(BlockStream):
 
 
 def open_fixture(request):
-    if len(request) != 5 or request[1:4] != ["paper-trading", MARKET, "-"]:
-        raise ValueError("Тестовый транспорт принимает только свой рынок и paper-trading")
+    if len(request) != 5 or request[1:4] not in (
+            ["paper-trading", MARKET, "-"], ["live", MARKET, LIVE_ACCOUNT]):
+        raise ValueError("Тестовый транспорт принимает только свой рынок и контрольный режим")
     url = urlsplit(request[4])
     if (url.scheme != "http" or url.hostname != "127.0.0.1" or url.port is None
             or url.username or url.password or url.path != ENDPOINT or url.query or url.fragment):
         raise ValueError("Тестовый транспорт работает только с локальной HTTP фикстурой")
-    return FixtureStream([ReadOnlyRpc(request[4])], MARKET, ZERO, read_snapshot=read_snapshot)
+    account = ZERO if request[1] == "paper-trading" else LIVE_ACCOUNT
+    return FixtureStream([ReadOnlyRpc(request[4])], MARKET, account, read_snapshot=read_snapshot)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--record", type=Path, required=True)
+    parser.add_argument("--record", type=Path)
     options = parser.parse_args()
     signal.signal(signal.SIGTERM, terminate)
     try:
-        serve_live(options, open_stream=open_fixture, source=SYNTHETIC_PAPER_SOURCE)
+        serve_live(options, open_stream=open_fixture, source=SYNTHETIC_PAPER_SOURCE if options.record else None)
     except (KeyboardInterrupt, BrokenPipeError):
         return 0
     return 0

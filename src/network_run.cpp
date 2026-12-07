@@ -500,11 +500,17 @@ public:
     QuoteResponse quote(const QuoteRequest& request) override {
         const auto response = wire_.request(
             {"QUOTE", request.block.hash, leg_name(request.leg), request.amount_in.str()});
-        if (response.size() != 4 || response[0] != "QUOTE" ||
+        if ((response.size() != 4 && response.size() != 6) || response[0] != "QUOTE" ||
             (response[3] != "1" && response[3] != "0")) {
             throw std::runtime_error("Источник не вернул котировку Ethereum");
         }
-        return {optional_amount(response[1]), optional_amount(response[2]), response[3] == "1"};
+        QuoteResponse result{optional_amount(response[1]), optional_amount(response[2]), response[3] == "1"};
+        if (response.size() == 6) {
+            if (!result.amount_out || result.pool_missing)
+                throw std::invalid_argument("Расходы пула требуют подтверждённую котировку");
+            result.included_costs = {UInt256(response[4]), {}, UInt256(response[5])};
+        }
+        return result;
     }
 
     std::optional<HistoricalQuote> previous_quote(const QuoteRequest& request) override {
@@ -647,6 +653,7 @@ int run_market(const RunSettings& settings, bool replay) {
         throw std::invalid_argument("depeg: обязательный параметр линейного оракула Morpho");
     }
     Position position;
+    Costs opening_costs;
     if (settings.mode == "live") {
         position = read_live_position(initial);
     } else {
@@ -658,7 +665,7 @@ int run_market(const RunSettings& settings, bool replay) {
                                         "или обязательных рыночных данных на блоке " +
                                         std::to_string(source.start.number));
         }
-        position = open_position(source, source.start, *initial.risk, settings);
+        position = open_position(source, source.start, *initial.risk, settings, &opening_costs);
         const auto index = morpho_borrow_index(initial.market);
         position.borrow_shares = morpho_borrow_shares_up(position.debt, index.total_assets,
                                                         index.total_shares);
@@ -675,7 +682,7 @@ int run_market(const RunSettings& settings, bool replay) {
     if (initial.uses_twap()) context.calibration_days = kCalibrationSeconds / 86400;
     context.dataset_version = source.version;
     context.dataset_sha256 = source.digest;
-    context.opening_costs = initial.risk && settings.mode != "live" ? initial.risk->costs : Costs{};
+    context.opening_costs = opening_costs;
     context.initial_position = position;
     context.initial_oracle_value_of_collateral = collateral_value(position.collateral, initial.oracle);
     RunJournal journal(settings, context);

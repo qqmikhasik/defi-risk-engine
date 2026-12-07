@@ -42,7 +42,8 @@ int run_backtest(const RunSettings& settings, bool step) {
     auto observation=source.observation(start);
     if (!observation) throw std::invalid_argument("Неполные данные или расхождение цены оракула на стартовом блоке "
                                                   + std::to_string(start.number));
-    auto p=open_position(source,start,*observation,settings);
+    Costs opening_costs;
+    auto p=open_position(source,start,*observation,settings,&opening_costs);
     if (const auto index = source.borrow_index(start)) {
         p.borrow_shares = morpho_borrow_shares_up(p.debt, index->total_assets, index->total_shares);
         p.debt = morpho_debt_assets(*index, *p.borrow_shares);
@@ -52,7 +53,7 @@ int run_backtest(const RunSettings& settings, bool step) {
     context.provenance=data.meta("provenance");
     if (source.uses_twap()) context.calibration_days=std::stoll(data.meta("calibration_days"));
     context.dataset_sha256=data.digest; context.start_block=start;
-    context.opening_costs=observation->costs; context.initial_position=p;
+    context.opening_costs=opening_costs; context.initial_position=p;
     context.initial_oracle_value_of_collateral=collateral_value(p.collateral,observation->oracle);
     RunJournal journal(settings,context);
     ConsoleOutput console(std::cout,settings);
