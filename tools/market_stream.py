@@ -8,6 +8,7 @@ import filecmp
 import os
 import tempfile
 from dataclasses import dataclass
+from fractions import Fraction
 import hashlib
 import json
 from pathlib import Path
@@ -394,9 +395,15 @@ class BlockStream:
         if observation is None or not observation.get("pendle_market"):
             return [MISSING, MISSING, "0"]
         try:
-            from protocol_quotes import quote_leg
-            quote = quote_leg(self.nodes[self.source], block_hash, observation["pendle_market"],
-                              leg, int(amount))
+            from protocol_quotes import quote_with_oracle, susde_usdc_price
+            node = self.nodes[self.source]
+            try:
+                base_price = susde_usdc_price(node, block_hash)
+            except RPC_ERRORS:
+                base_price = None
+            pt_price = Fraction(int(observation["oracle_price"]), 10**36)
+            quote = quote_with_oracle(node, block_hash, observation["pendle_market"], leg, amount,
+                                      pt_usdc=pt_price, base_usdc=base_price)
         except (ImportError, *RPC_ERRORS):
             return [MISSING, MISSING, "0"]
         result = [field(quote.get("amount_out")), field(quote.get("oracle_amount_out")),
@@ -414,7 +421,21 @@ class BlockStream:
             if number >= active.number:
                 continue
             recorded = self.quotes.get((prior.hash, leg, amount))
-            if recorded and recorded[0] != MISSING and recorded[1] != MISSING:
+            if recorded and recorded[0] != MISSING and recorded[1] == MISSING:
+                # Старые checkpoint сохраняли только котировку пула. Дополняем её ценой того же блока.
+                from protocol_quotes import TOKENS, oracle_output, susde_usdc_price
+                observation = self.observations.get(prior.hash, {})
+                if observation.get("pendle_market") in TOKENS and leg != "redeem_pt":
+                    try:
+                        pt_price = Fraction(int(observation["oracle_price"]), 10**36)
+                        base = susde_usdc_price(self.nodes[self.source], prior.hash)
+                        recorded[1] = field(oracle_output(leg, int(amount), pt_price, base))
+                    except RPC_ERRORS:
+                        pass
+            if recorded is None and prior.hash in self.observations:
+                # В сохранённом каноническом блоке можно восстановить котировку на нужный объём.
+                recorded = self.quote_leg(prior.hash, leg, amount)
+            if recorded and recorded[0] != MISSING and recorded[1] != MISSING and int(recorded[1]) > 0:
                 return [*header_fields(prior), *recorded[:2]]
         return [MISSING]
 
