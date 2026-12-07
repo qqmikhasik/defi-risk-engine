@@ -15,6 +15,7 @@
 #include <cmath>
 #include <limits>
 #include <poll.h>
+#include <sys/socket.h>
 #include <sstream>
 #include <stdexcept>
 #include <sys/wait.h>
@@ -48,9 +49,11 @@ UInt256 value_usdc(const AavePoint& o, const UInt256& collateral) {
 class AaveQuotes final : public EventSource {
 public:
     const AavePoint* current{};
+    std::function<QuoteResponse(const QuoteRequest&)> rpc_quote;
     std::optional<Event> next() override { return {}; }
     QuoteResponse quote(const QuoteRequest& request) override {
         if (!current || current->block != request.block || !current->trading) return {};
+        if (rpc_quote) return rpc_quote(request);
         for (const auto& q : current->trading->quotes) {
             if (q.leg != request.leg) continue;
             if (q.amount_in == request.amount_in) return {q.amount_out, {}, false};
@@ -117,14 +120,14 @@ class Reader {
 public:
     explicit Reader(const RunSettings& s) {
         int fd[2];
-        if (pipe2(fd, O_CLOEXEC) != 0) throw std::runtime_error("Не удалось создать канал Aave");
+        if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fd) != 0) throw std::runtime_error("Не удалось создать канал Aave");
         const std::string pt = s.market.substr(8);
         const bool replay = !s.recording.empty();
         const auto source = replay ? s.recording.string() : (s.mode == "backtest" ? s.dataset.string() : s.rpc);
         pid_ = fork();
         if (pid_ == 0) {
             close(fd[0]);
-            if (dup2(fd[1], STDOUT_FILENO) < 0) _exit(127);
+            if (dup2(fd[1], STDIN_FILENO) < 0 || dup2(fd[1], STDOUT_FILENO) < 0) _exit(127);
             close(fd[1]);
             execlp("python3", "python3", "-B", DRE_AAVE_SOURCE_PATH, s.mode.c_str(), pt.c_str(),
                    source.c_str(), s.account.c_str(), replay ? "--replay" : static_cast<const char*>(nullptr),
@@ -146,6 +149,31 @@ public:
             kill(pid_, SIGTERM);
             while (waitpid(pid_, nullptr, 0) < 0 && errno == EINTR) {}
         }
+    }
+
+    void send_request(const std::string& message) {
+        std::size_t sent = 0;
+        while (sent < message.size()) {
+            const auto count = send(fd_, message.data()+sent, message.size()-sent, MSG_NOSIGNAL);
+            if (count < 0 && errno == EINTR) continue;
+            if (count <= 0) throw std::runtime_error("Не удалось передать запрос к источнику Aave");
+            sent += static_cast<std::size_t>(count);
+        }
+    }
+
+    QuoteResponse quote(const QuoteRequest& q) {
+        send_request("QUOTE\t" + q.block.hash + "\t" + std::to_string(static_cast<int>(q.leg)) +
+                     "\t" + q.amount_in.str() + "\n");
+        const auto reply = line();
+        if (!reply || *reply == "QUOTE\t-") return {};
+        std::istringstream in(*reply);
+        std::string type, out, fee, slip, extra;
+        if (!(in >> type >> out >> fee >> slip) || type != "QUOTE" || in >> extra)
+            throw std::runtime_error("Не удалось прочитать котировку Aave");
+        QuoteResponse result{UInt256(out), {}, false};
+        result.included_costs.protocol_fee = UInt256(fee);
+        result.included_costs.slippage = UInt256(slip);
+        return result;
     }
 
     std::optional<std::string> line() {
@@ -231,6 +259,14 @@ AavePoint point(const std::string& line) {
         market.oracle = kPriceScale * out.pt_price * out.debt_unit / (out.pt_unit * out.usdc_price);
         market.lltv_wad = out.lt_bps * kWad / 10000;
         unsigned count{};
+        in >> std::ws;
+        if (in.peek() == 'L') {
+            std::string tag;
+            unsigned limit{};
+            if (!(in >> tag >> limit) || tag != "LTV" || limit > 10000)
+                throw std::invalid_argument("Некорректный предел открытия Aave");
+            trading.opening_ltv_bps = limit;
+        }
         if (!(in >> count) || count > 1024) throw std::invalid_argument("Число котировок Aave вне диапазона");
         for (unsigned i = 0; i < count; ++i) {
             unsigned leg{}, synthetic{};
@@ -263,13 +299,16 @@ AavePoint point(const std::string& line) {
 bool is_aave_market(const std::string& market) { return market.starts_with("aave-v3:"); }
 
 int run_aave_points(const RunSettings& s, const std::string& version, const std::string& digest,
-                    const std::function<std::optional<AavePoint>()>& next, const std::string& provenance) {
+                    const std::function<std::optional<AavePoint>()>& next, const std::string& provenance,
+                    const std::function<QuoteResponse(const QuoteRequest&)>& rpc_quote) {
     auto observation = next();
     if (!observation) {
         if (stop_requested()) return 0;
         throw std::invalid_argument("Нет начального состояния позиции Aave");
     }
     AaveQuotes quotes;
+    quotes.rpc_quote = rpc_quote;
+    Costs opening_costs;
     std::unique_ptr<Execution> execution;
     if (s.mode == "live") execution = std::make_unique<RecommendationExecution>("Aave v3");
     else execution = std::make_unique<SimulatedExecution>();
@@ -282,7 +321,12 @@ int run_aave_points(const RunSettings& s, const std::string& version, const std:
             throw std::invalid_argument("Открытие Aave: отсутствует будущий срок погашения PT");
         if (!observation->trading || !observation->upper_wad)
             throw std::invalid_argument("Открытие Aave: нужны индексы, граница риска, котировки и расходы на этом блоке");
-        initial = open_position(quotes, observation->block, observation->trading->market, s);
+        const auto limit = observation->trading->opening_ltv_bps;
+        if (limit && (*limit == 0 || s.target > *limit / 10000.0))
+            throw std::invalid_argument("Целевой LTV превышает доступный предел открытия резерва Aave");
+        initial = open_position(quotes, observation->block, observation->trading->market, s, &opening_costs);
+        if (limit && initial.debt * 10000 > value_usdc(*observation, initial.collateral) * *limit)
+            throw std::invalid_argument("Котировка открытия превышает доступный LTV Aave");
     }
     EventEngine engine(quotes, *execution, [&](const Position& p, const Event& e, const std::optional<ExitQuote>& q) {
         if (e.kind == EventKind::log) return std::optional<RiskAssessment>{};
@@ -298,7 +342,7 @@ int run_aave_points(const RunSettings& s, const std::string& version, const std:
     context.dataset_sha256 = digest == "-" ? "" : digest;
     context.provenance = digest == "-" ? "ethereum_rpc" : provenance;
     if (provenance == "synthetic_aave") context.network = "synthetic";
-    if (!live) context.opening_costs = observation->trading->market.costs;
+    if (!live) context.opening_costs = opening_costs;
     context.initial_oracle_value_of_collateral = value_usdc(*observation, initial.collateral);
     context.initial_position = initial;
     RunJournal journal(s, context);
@@ -446,11 +490,17 @@ int run_aave(const RunSettings& s) {
     if (!(header >> marker >> version >> digest) || marker != "META" ||
         ((header >> provenance) && (header >> extra)))
         throw std::invalid_argument("Неверный заголовок источника Aave");
+    const bool external_paper = s.mode == "paper-trading" && s.recording.empty();
+    bool first = true;
+    std::function<QuoteResponse(const QuoteRequest&)> quote;
+    if (external_paper) quote = [&](const QuoteRequest& q) { return reader.quote(q); };
     return run_aave_points(s, version, digest, [&]() -> std::optional<AavePoint> {
+        if (external_paper && !first) reader.send_request("NEXT\n");
+        first = false;
         auto row = reader.line();
         if (!row) return {};
         return point(*row);
-    }, provenance.empty() ? "fixed_aave_snapshot" : provenance);
+    }, provenance.empty() ? "fixed_aave_snapshot" : provenance, quote);
 }
 
 }  // namespace defi_risk
