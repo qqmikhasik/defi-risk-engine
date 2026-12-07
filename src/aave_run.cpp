@@ -577,9 +577,10 @@ int read_aave(const RunSettings& s, Reader& reader, bool external) {
         throw std::invalid_argument("Неверный заголовок источника Aave");
     bool first = true;
     std::function<QuoteResponse(const QuoteRequest&)> quote;
-    if (external) quote = [&](const QuoteRequest& q) { return reader.quote(q); };
+    const bool request_quotes = external || (s.mode == "backtest" && provenance == "fixed_aave_rpc");
+    if (request_quotes) quote = [&](const QuoteRequest& q) { return reader.quote(q); };
     return run_aave_points(s, version, digest, [&]() -> std::optional<AavePoint> {
-        if (external && !first) reader.send_request("NEXT\n");
+        if (request_quotes && !first) reader.send_request("NEXT\n");
         first = false;
         auto row = reader.line();
         if (!row) return {};

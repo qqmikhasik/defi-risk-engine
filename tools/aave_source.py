@@ -456,9 +456,31 @@ def main():
                 raise ValueError(f"Набор Aave {path.name}, версия {meta['version']}: "
                                  f"ожидается {meta['sha256']}, получен {digest.hexdigest()}")
             provenance = meta.get("provenance", "fixed_aave_snapshot")
-            if provenance not in ("synthetic_aave", "fixed_aave_snapshot"):
+            archive = provenance == "fixed_aave_rpc"
+            if archive and (args.mode != "backtest" or ordered):
+                raise ValueError("Архив RPC Aave требует упорядоченных блоков в режиме backtest")
+            if not archive and provenance not in ("synthetic_aave", "fixed_aave_snapshot"):
                 raise ValueError("неизвестное происхождение данных Aave")
             print("META", meta["version"], meta["sha256"], provenance, sep="\t", flush=True)
+            if archive:
+                from aave_historical_dataset import ArchivedRpc
+                from aave_paper import quote_requests
+                rpc = ArchivedRpc()
+                previous = None
+                for number, record in db.execute(query):
+                    saved = json.loads(record)
+                    rpc.extend(saved["responses"])
+                    header = rpc.read("eth_getBlockByNumber", [hex(number), False])
+                    if (int(header["number"], 16) != number or header["hash"] != saved["hash"] or
+                            (previous and (number != previous[0] + 1 or header["parentHash"] != previous[1]))):
+                        raise ValueError(f"Непоследовательные блоки архива Aave на высоте {number}")
+                    previous = number, header["hash"]
+                    row = read_position(rpc, header, pt, None)
+                    row["logs"] = market_events(rpc, row, pt, USDC, POOL, PROVIDER)
+                    print_row(row, args.mode)
+                    if not quote_requests(rpc, pt, row):
+                        return
+                return
             for _, record in db.execute(query):
                 row = json.loads(record)
                 kind = row.get("event", "end_block")
