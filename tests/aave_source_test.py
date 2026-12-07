@@ -20,6 +20,45 @@ def position(collateral, debt, revision=12, implementation=None):
 
 
 class AaveTest(unittest.TestCase):
+    def test_partial_network_delivery_resumes_with_canonical_ancestor(self):
+        from tempfile import TemporaryDirectory
+        from unittest.mock import patch
+        from aave_source import network_rows
+        from network_checkpoint import NetworkCheckpoint
+
+        one = dict(number=100, hash="first")
+        two = dict(number=101, hash="orphan")
+        reorg = ("REORG", 100, "first")
+        replacement = dict(number=101, hash="canonical")
+        request = ["QUOTE", "first", "1", "200"]
+        identity = ["OPEN", "paper-trading", "pt", None]
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp) / "source.sqlite"
+            checkpoint = NetworkCheckpoint(path)
+            checkpoint.identity(identity, "aave-v3", None)
+            with patch("aave_source.stream", return_value=iter([one, two, reorg])):
+                rows = network_rows(None, "pt", None, checkpoint)
+                self.assertEqual(next(rows), one)
+                self.assertEqual(checkpoint.exchange(request, lambda: ["199"]), ["199"])
+                self.assertEqual(next(rows), two)
+                self.assertEqual(next(rows), reorg)
+            checkpoint.close()
+
+            checkpoint = NetworkCheckpoint(path)
+            try:
+                checkpoint.identity(identity, "aave-v3", None)
+                with patch("aave_source.stream", return_value=iter([replacement])) as fresh:
+                    rows = network_rows(None, "pt", None, checkpoint)
+                    self.assertEqual(next(rows), one)
+                    self.assertEqual(checkpoint.exchange(request, lambda: self.fail("Повторный RPC")), ["199"])
+                    self.assertEqual(next(rows), two)
+                    self.assertEqual(next(rows), reorg)
+                    fresh.assert_not_called()
+                    self.assertEqual(next(rows), replacement)
+                    fresh.assert_called_once_with(None, "pt", None, headers={100: "first"}, interrupted=True)
+            finally:
+                checkpoint.close()
+
     def test_unknown_revision_uses_strict_crossing(self):
         for mode in ("live", "backtest", "paper-trading"):
             actual = []

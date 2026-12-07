@@ -143,7 +143,7 @@ def execution_quote(rpc, block, leg, amount):
     return result, fee, max(0,int(slip))
 
 
-def quote_requests(rpc, pt, record):
+def quote_requests(rpc, pt, record, checkpoint=None):
     for line in sys.stdin:
         fields = line.rstrip("\n").split("\t")
         if fields == ["NEXT"]:
@@ -155,10 +155,13 @@ def quote_requests(rpc, pt, record):
         leg = int(fields[2])
         if not 0 <= leg < len(LEGS):
             raise ValueError("Неизвестная нога обмена Aave")
-        try:
-            output = execution_quote(rpc, fields[1], LEGS[leg], int(fields[3]))
-        except (ValueError, OSError) as error:
-            print(f"Котировка Aave {LEGS[leg]} недоступна ({type(error).__name__})", file=sys.stderr)
-            output = ["-"]
+        def quote():
+            try:
+                return execution_quote(rpc, fields[1], LEGS[leg], int(fields[3]))
+            except (ValueError, OSError) as error:
+                print(f"Котировка Aave {LEGS[leg]} недоступна ({type(error).__name__})", file=sys.stderr)
+                return ["-"]
+
+        output = checkpoint.exchange(fields, quote) if checkpoint else quote()
         print("QUOTE",*output,sep="\t",flush=True)
     return False

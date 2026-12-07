@@ -1,5 +1,5 @@
 /// @file
-/// @brief Восстановление подтверждённых событий Morpho на закреплённых входах (FR-MODE-08).
+/// @brief Восстановление подтверждённых событий на закреплённых входах (FR-MODE-08).
 #include "checkpoint_journal.hpp"
 
 #include <algorithm>
@@ -12,6 +12,7 @@
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 // Публичный ABI системных SQLite и zlib, как при чтении наборов и записи журналов.
@@ -104,6 +105,37 @@ void rebuild(const std::filesystem::path& path, const std::deque<std::string>& r
     close(fd);
 }
 }  // namespace
+
+SourceLease::SourceLease(std::filesystem::path path) : path_(std::move(path)) {
+    if (path_.empty()) return;
+    fd_ = ::open(path_.c_str(), O_RDWR | O_CREAT | O_NOFOLLOW, 0600);
+    if (fd_ < 0) throw std::runtime_error("Не удалось открыть сетевую контрольную точку");
+    struct stat current{};
+    if (::flock(fd_, LOCK_EX | LOCK_NB) < 0 || !owns_name() || ::fstat(fd_, &current) < 0 ||
+        !S_ISREG(current.st_mode) || current.st_nlink != 1) {
+        ::close(fd_);
+        throw std::invalid_argument("Сетевую точку уже использует другой процесс или файл недопустим");
+    }
+}
+
+SourceLease::~SourceLease() {
+    if (fd_ >= 0) {
+        struct stat file{};
+        if (::fstat(fd_, &file) == 0 && file.st_size == 0 && owns_name()) ::unlink(path_.c_str());
+        ::close(fd_);
+    }
+}
+
+bool SourceLease::owns_name() const {
+    struct stat file{}, named{};
+    return ::fstat(fd_, &file) == 0 && ::lstat(path_.c_str(), &named) == 0 &&
+           file.st_dev == named.st_dev && file.st_ino == named.st_ino;
+}
+
+void SourceLease::finish() {
+    if (!owns_name() || ::unlink(path_.c_str()) != 0)
+        throw std::runtime_error("Не удалось завершить сетевую контрольную точку");
+}
 
 CheckpointJournal::CheckpointJournal(const std::filesystem::path& journal, const std::string& header)
     : journal_(journal), checkpoint_(journal.string() + ".checkpoint.sqlite") {

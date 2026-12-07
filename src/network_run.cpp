@@ -2,6 +2,7 @@
 /// @brief Сетевые режимы и повтор записи (FR-MODE-02…04/07, FR-DATA-01…03/07/08).
 
 #include "network_run.hpp"
+#include "checkpoint_journal.hpp"
 
 #include "market_history.hpp"
 #include "protocol_morpho.hpp"
@@ -24,10 +25,7 @@
 #include <string_view>
 #include <utility>
 
-#include <fcntl.h>
 #include <poll.h>
-#include <sys/file.h>
-#include <sys/stat.h>
 #include <sys/socket.h>
 #include <sys/prctl.h>
 #include <sys/wait.h>
@@ -61,44 +59,6 @@ std::vector<std::string> split(std::string_view input, char separator) {
         input.remove_prefix(boundary + 1);
     }
 }
-
-// CLI и транспорт разделяют блокировку до завершения записи обоих файлов.
-class SourceLease {
-public:
-    explicit SourceLease(std::filesystem::path path) : path_(std::move(path)) {
-        if (path_.empty()) return;
-        fd_ = ::open(path_.c_str(), O_RDWR | O_CREAT | O_NOFOLLOW, 0600);
-        if (fd_ < 0) throw std::runtime_error("Не удалось открыть сетевую контрольную точку");
-        struct stat current{};
-        if (::flock(fd_, LOCK_EX | LOCK_NB) < 0 || !owns_name() || ::fstat(fd_, &current) < 0 ||
-            !S_ISREG(current.st_mode) || current.st_nlink != 1) {
-            ::close(fd_);
-            throw std::invalid_argument("Сетевую точку уже использует другой процесс или файл недопустим");
-        }
-    }
-    ~SourceLease() {
-        if (fd_ >= 0) {
-            struct stat file{};
-            if (::fstat(fd_, &file) == 0 && file.st_size == 0 && owns_name()) ::unlink(path_.c_str());
-            ::close(fd_);
-        }
-    }
-    SourceLease(const SourceLease&) = delete;
-    SourceLease& operator=(const SourceLease&) = delete;
-    int fd() const { return fd_; }
-    void finish() {
-        if (!owns_name() || ::unlink(path_.c_str()) != 0)
-            throw std::runtime_error("Не удалось завершить сетевую контрольную точку");
-    }
-private:
-    bool owns_name() const {
-        struct stat file{}, named{};
-        return ::fstat(fd_, &file) == 0 && ::lstat(path_.c_str(), &named) == 0 &&
-               file.st_dev == named.st_dev && file.st_ino == named.st_ino;
-    }
-    std::filesystem::path path_;
-    int fd_{-1};
-};
 
 class Process {
 public:

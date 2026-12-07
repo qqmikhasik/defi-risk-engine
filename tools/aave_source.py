@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """FR-POS-12, FR-DATA-01/07. Состояние одной позиции Ethereum Core в закреплённом блоке."""
 import argparse
+from contextlib import ExitStack
 import hashlib
 import http.client
 import json
@@ -284,10 +285,9 @@ class AaveRpc(Rpc):
             raise ValueError(f"Узел отказал в чтении Aave, HTTP {exc.code}") from exc
 
 
-def stream(rpc, pt, account, pause=time.sleep):
+def stream(rpc, pt, account, pause=time.sleep, headers=None, interrupted=False):
     """Читает следующее состояние только после успешного чтения всех полей текущего."""
-    headers = {}
-    interrupted = False
+    headers = {} if headers is None else headers
     while True:
         try:
             height = int(rpc.read("eth_blockNumber", []), 16)
@@ -330,6 +330,31 @@ def stream(rpc, pt, account, pause=time.sleep):
             pause(1)
 
 
+def network_rows(rpc, pt, account, checkpoint):
+    """Восстанавливает принятые блоки и продолжает чтение с канонического предка."""
+    headers = {}
+    interrupted = False
+    while checkpoint and checkpoint.replaying:
+        row = checkpoint.recorded(["NEXT"])
+        checkpoint.accepted_replay()
+        if isinstance(row, dict):
+            headers[row["number"]] = row["hash"]
+        else:
+            kind, number, block_hash = row
+            if headers.get(number) != block_hash:
+                raise ValueError("Сохранённое сообщение Aave не соответствует цепочке")
+            if kind == "REORG":
+                headers = {n: h for n, h in headers.items() if n <= number}
+            interrupted = kind != "RECOVERED"
+            row = tuple(row)
+        yield row
+    fresh = stream(rpc, pt, account, headers=headers, interrupted=interrupted)
+    for row in fresh:
+        if checkpoint:
+            checkpoint.exchange(["NEXT"], lambda: row)
+        yield row
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("mode", choices=["backtest", "paper-trading", "live"])
@@ -337,6 +362,8 @@ def main():
     p.add_argument("source")
     p.add_argument("account")
     p.add_argument("--replay", action="store_true", help="фиксированный SQLite-поток для выбранного режима")
+    p.add_argument("--checkpoint", type=Path)
+    p.add_argument("--lease-fd", type=int)
     args = p.parse_args()
     pt = hex_input(args.pt, 20)
     if args.mode == "backtest" or args.replay:
@@ -381,7 +408,17 @@ def main():
                     raise ValueError("неизвестный вид события Aave")
         return
     account = hex_input(args.account, 20) if args.mode == "live" else None
-    rpc = AaveRpc(args.source)
+    with ExitStack() as resources:
+        checkpoint = None
+        if args.checkpoint:
+            from network_checkpoint import NetworkCheckpoint
+            checkpoint = NetworkCheckpoint(args.checkpoint, args.lease_fd)
+            resources.callback(checkpoint.close)
+            checkpoint.identity(["OPEN", args.mode, pt, account], "aave-v3", None)
+        serve_network(AaveRpc(args.source), pt, account, args.mode, checkpoint)
+
+
+def serve_network(rpc, pt, account, mode, checkpoint):
     while True:
         try:
             chain_id = int(rpc.read("eth_chainId", []), 16)
@@ -391,7 +428,7 @@ def main():
             time.sleep(1)
     if chain_id != 1:
         raise ValueError("ожидается Ethereum Core")
-    if args.mode == "paper-trading":
+    if mode == "paper-trading" and not (checkpoint and checkpoint.replaying):
         head = rpc.read("eth_getBlockByNumber", ["latest", False])
         pin = dict(blockHash=hex_input(head["hash"], 32), requireCanonical=True)
         number = int(head["number"], 16)
@@ -401,14 +438,17 @@ def main():
         expiry, = words(rpc.read("eth_call", [dict(to=pt, data="0xe184c9be"), pin]), 1)
         if expiry <= int(head["timestamp"], 16):
             raise ValueError(f"Открытие Aave: срок погашения PT {expiry} наступил к блоку {number}")
-        from aave_paper import quote_requests
     print("META", "ethereum-mainnet", "-", sep="\t", flush=True)
-    for record in stream(rpc, pt, account):
+    for record in network_rows(rpc, pt, account, checkpoint):
         if isinstance(record, tuple):
             print(*record, sep="\t", flush=True)
         else:
-            print_row(record, args.mode)
-        if args.mode == "paper-trading" and not quote_requests(rpc, pt, record):
+            print_row(record, mode)
+        if mode == "paper-trading":
+            from aave_paper import quote_requests
+            if not quote_requests(rpc, pt, record, checkpoint):
+                return
+        elif checkpoint and sys.stdin.readline().rstrip("\n") != "NEXT":
             return
 
 
