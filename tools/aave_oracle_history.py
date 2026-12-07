@@ -55,9 +55,8 @@ def read_block(rpc, reference, block):
                 chainlink_aggregator=chain[4], pt=chain[5])
 
 
-def capture_source(rpc, height):
-    """Сохраняет исходные ответы на запросы рабочего источника Aave для адреса с нулевыми балансами."""
-    account = "0x" + "f0" * 20
+def capture_source(rpc, height, pt=PT, account="0x" + "f0" * 20):
+    """Сохраняет исходные запросы и ответы рабочего источника Aave для одного блока."""
     raw = []
 
     class Record:
@@ -70,8 +69,8 @@ def capture_source(rpc, height):
     header = {k: header[k] for k in ("number", "hash", "parentHash", "timestamp")}
     if int(header["number"], 16) != height:
         raise ValueError("Неверная высота блока источника")
-    read_position(Record(), header, PT, account)
-    return dict(header=header, pt=PT, account=account, responses=raw)
+    read_position(Record(), header, pt, account)
+    return dict(header=header, pt=pt, account=account, responses=raw)
 
 
 if __name__ == "__main__":
@@ -80,9 +79,12 @@ if __name__ == "__main__":
     parser.add_argument("--reference-rpc")
     parser.add_argument("--block", type=int, action="append")
     parser.add_argument("--capture-source", type=int)
+    parser.add_argument("--pt", default=PT, help="Резерв PT для --capture-source")
+    parser.add_argument("--account", default="0x" + "f0" * 20, help="Счёт на блоке --capture-source")
     args = parser.parse_args()
     if args.capture_source is not None:
-        print(json.dumps(capture_source(Rpc(args.rpc), args.capture_source), sort_keys=True, separators=(",", ":")))
+        snapshot = capture_source(Rpc(args.rpc), args.capture_source, args.pt, args.account)
+        print(json.dumps(snapshot, sort_keys=True, separators=(",", ":")))
         raise SystemExit(0)
     if not args.reference_rpc or urlsplit(args.reference_rpc).hostname == urlsplit(args.rpc).hostname:
         parser.error("Для сверки цены нужен независимый архив")

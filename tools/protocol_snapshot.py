@@ -178,6 +178,9 @@ def snapshot(rpc, market_id, account, block):
                        feed_updated_at=updated_at, oracle_scale_factor=str(scale))
     if digest == OJO_ROOT_SHA:
         ojo_inputs(out, call, code_hash)
+    from protocol_meta_2026 import ROOT_SHA, read_inputs
+    if digest == ROOT_SHA:
+        read_inputs(out, call, code_hash)
     return out
 
 

@@ -156,8 +156,8 @@ class BlockStream:
             except RPC_ERRORS:
                 # Не подменяем отсутствующий MarketState ценой или старой ставкой.
                 pass
-            if result.get("oracle_type") == "ojo_pt_feed":
-                # Снимок Ojo уже содержит наблюдения своего рынка и обе цепочки фидов.
+            if "twap_cumulative_now" in result:
+                # Составные оракулы уже прочитали наблюдения именно своего рынка.
                 return result
             try:
                 from protocol_oracle_history import observations
