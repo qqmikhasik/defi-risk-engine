@@ -84,6 +84,13 @@ ctest --test-dir build -R Aave.ArchivedPaperOpening --output-on-failure
 python3 -B tests/check_aave_paper_archive.py ./build/defi-risk-engine --capture https://rpc.mevblocker.io
 ```
 
+Для FR-MODE-08/К1 испытание `Aave.ResumesAfterSigkill` прерывает CLI после конца блока 22 470 514, пока источник ожидает следующий блок. Узел затем отдаёт блок 22 470 515. В непрерывном и восстановленном прогонах совпали все 15 событий, начальная позиция, расходы и итоговый отчёт. Отдельно проверяется восстановление внутри блока на фиксированных входах во всех трёх режимах. Ответы для второго блока получены от MEV Blocker. SHA-256 файла [followup-22470515.json.gz](followup-22470515.json.gz) равен `a22204db1e8c974565ba2932c088d4e19e7de91f272328d1acab7d5ddabbaf2a`.
+
+```sh
+ctest --test-dir build -R Aave.ResumesAfterSigkill --output-on-failure
+python3 -B tests/check_aave_resume.py ./build/defi-risk-engine --capture https://rpc.mevblocker.io
+```
+
 ## Возможность внешнего paper-trading
 
 На блоке Ethereum 26 578 430 проверены `getReservesList()` пула, `symbol()` каждого

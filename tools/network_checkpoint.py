@@ -93,6 +93,18 @@ class NetworkCheckpoint:
         for (frames,) in self.db.execute("SELECT frames FROM batches ORDER BY id"):
             yield from json.loads(frames)
 
+    def exchange(self, request, produce):
+        """FR-MODE-08. Aave фиксирует ответ до передачи в C++, включая котировки."""
+        if self.replaying:
+            response = self.recorded(request)
+            self.accepted_replay()
+            return response
+        response = produce()
+        with self.db:
+            self.db.execute("INSERT INTO batches(frames) VALUES (?)",
+                            (json.dumps([[request, response]]),))
+        return response
+
     def restore(self, stream, header_type, delivery_type):
         def delivery(fields):
             return delivery_type(**{**fields, "header": header_type(**fields["header"])})

@@ -11,6 +11,25 @@ struct sqlite3;
 
 namespace defi_risk {
 
+/// Удерживает исключительную блокировку источника в родителе и процессе RPC (FR-MODE-08).
+class SourceLease {
+public:
+    /// Пустой путь используется при чтении ранее записанных данных.
+    explicit SourceLease(std::filesystem::path path);
+    /// Сохраняет непустую точку при нештатном выходе.
+    ~SourceLease();
+    SourceLease(const SourceLease&) = delete;
+    SourceLease& operator=(const SourceLease&) = delete;
+    /// Дескриптор, передаваемый дочернему источнику.
+    int fd() const { return fd_; }
+    /// Убирает запись источника после штатной фиксации журнала.
+    void finish();
+private:
+    bool owns_name() const;
+    std::filesystem::path path_;
+    int fd_{-1};
+};
+
 /// Сохраняет события фиксированного прогона до публикации результата обработки.
 class CheckpointJournal {
 public:
