@@ -131,6 +131,9 @@ class BlockStream:
             except RPC_ERRORS:
                 # Не подменяем отсутствующий MarketState ценой или старой ставкой.
                 pass
+            if result.get("oracle_type") == "ojo_pt_feed":
+                # Снимок Ojo уже содержит наблюдения своего рынка и обе цепочки фидов.
+                return result
             try:
                 from protocol_oracle_history import observations
                 twap = observations(node, {"number": hex(header.number), "hash": header.hash,
@@ -447,10 +450,13 @@ OBSERVATION_FIELDS = (
 
 TWAP_FIELDS = ("oracle", "twap_cumulative_before", "twap_cumulative_now", "twap_sy_index",
                "twap_py_index", "twap_index_cached", "twap_scale")
+HYBRID_FIELDS = ("hybrid_twap", "hybrid_linear", "hybrid_twap_at", "hybrid_linear_at",
+                 "hybrid_discount", "hybrid_active")
 
 
 def wire_event(event):
     log = event.log or {}
+    snapshot = event.observation or {}
     implied_rate = None
     topics = log.get("topics", [])
     if len(topics) == 2 and topics[0].lower() == UPDATE_IMPLIED_RATE:
@@ -458,9 +464,13 @@ def wire_event(event):
     return ["EVENT", event.kind, *header_fields(event.header), event.issue, field(event.ancestor or None),
             field(event.index), field(event.parent_timestamp), field(log.get("address")),
             ",".join(log.get("topics", [])) or MISSING, field(log.get("data")),
-            *(field((event.observation or {}).get(key)) for key in OBSERVATION_FIELDS),
+            *(field(snapshot.get(key)) for key in OBSERVATION_FIELDS),
             field(implied_rate),
-            *(field((event.observation or {}).get(key)) for key in TWAP_FIELDS)]
+            *(field(snapshot.get(key)) for key in TWAP_FIELDS),
+            *([field(snapshot.get("reserve_price")), field(snapshot.get("switch_at"))]
+              if snapshot.get("switch_at") is not None or snapshot.get("oracle_type") == "ojo_pt_feed" else []),
+            *([field(snapshot.get(key)) for key in HYBRID_FIELDS]
+              if snapshot.get("oracle_type") == "ojo_pt_feed" else [])]
 
 
 def records_from_stdin():
