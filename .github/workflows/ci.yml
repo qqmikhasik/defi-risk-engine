@@ -18,6 +18,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           persist-credentials: false
+      - name: Установка библиотек для сборки C++
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends libcurl4-openssl-dev libsqlite3-dev libssl-dev zlib1g-dev
       - name: Конфигурация
         run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DDRE_WARNINGS_AS_ERRORS=ON
       - name: Сборка
@@ -30,10 +34,19 @@ jobs:
           python3 tools/check_report.py decisions.jsonl.gz build/control.out
       - name: Бенчмарк
         run: ./build/bench/morpho_position_bench
-      - name: Сборка и офлайн-запуск образа Linux x86-64
+
+  docker:
+    name: Docker Linux amd64
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Сборка образа из Dockerfile
+        run: docker build --platform linux/amd64 --tag defi-risk-engine:ci .
+      - name: Проверка установленных примеров без сети
         run: |
           set -euo pipefail
-          docker build --platform linux/amd64 --tag defi-risk-engine:ci .
           image=defi-risk-engine:ci
           dir="$RUNNER_TEMP/defi-risk-demo"
           mkdir "$dir"
@@ -61,6 +74,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Установка библиотек для сборки C++
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends libcurl4-openssl-dev libsqlite3-dev libssl-dev zlib1g-dev
       - name: Подготовка измерений
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DDRE_WARNINGS_AS_ERRORS=ON
