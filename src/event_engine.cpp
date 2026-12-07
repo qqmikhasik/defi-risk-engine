@@ -446,6 +446,7 @@ void EventEngine::apply_market(const Event& event, State& state, EventResult& re
     if (!state.position.open) {
         return;
     }
+    state.position.collateral = state.position.collateral + event.accrued_collateral;
     if (state.position.borrow_shares && event.morpho_borrow_index) {
         if (event.accrued_debt != 0) {
             throw std::invalid_argument("Для долей Morpho проценты уже учтены в рыночном индексе");

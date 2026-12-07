@@ -67,7 +67,7 @@ Position open_position(EventSource&, const BlockRef&, const MarketObservation&, 
 /// Общая оценка риска в трёх режимах по известным на событии входам.
 std::optional<RiskAssessment> market_risk(EventSource&, const MarketObservation&, std::int64_t maturity,
     const RunSettings&, const Position&, const Event&, const std::optional<ExitQuote>&,
-    std::optional<MarketForecast> forecast = {});
+    std::optional<MarketForecast> forecast = {}, std::optional<double> linear_upper = {});
 
 /// Расчёт границ и объёмов операции при линейном оракуле.
 std::optional<RiskAssessment> linear_risk(MarketHistory&, const RunSettings&,
