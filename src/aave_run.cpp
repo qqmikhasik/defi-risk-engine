@@ -9,6 +9,7 @@
 #include <fcntl.h>
 #include <iostream>
 #include <memory>
+#include <limits>
 #include <poll.h>
 #include <sstream>
 #include <stdexcept>
@@ -140,7 +141,10 @@ int run_aave_points(const RunSettings& s, const std::string& version, const std:
     }, initial);
     JournalContext context;
     context.start_block = observation->block;
-    context.dataset_version = version; context.dataset_sha256 = digest; context.initial_position = initial;
+    context.dataset_version = version;
+    context.dataset_sha256 = digest == "-" ? "" : digest;
+    context.provenance = digest == "-" ? "ethereum_rpc" : "fixed_aave_snapshot";
+    context.initial_position = initial;
     RunJournal journal(s, context);
     std::uint64_t sequence = 0;
     std::optional<AavePoint> previous;
@@ -180,6 +184,13 @@ int run_aave_points(const RunSettings& s, const std::string& version, const std:
         }
         if (o.discount_updates || (previous && o.rate_wad && previous->rate_wad && previous->rate_wad != o.rate_wad))
             warn("Блок " + std::to_string(o.block.number) + ": изменена ставка дисконта Aave, граница пересчитана");
+        ObservedRisk risk;
+        const double infinity = std::numeric_limits<double>::infinity();
+        risk.ltv = o.debt_base == 0 ? 0.0 : o.collateral_base == 0 ? infinity :
+            finite_number(o.debt_base.str(), "долг Aave") / finite_number(o.collateral_base.str(), "залог Aave");
+        risk.health_factor = o.debt_base == 0 ? infinity : finite_number(o.hf_wad.str(), "HF Aave") / 1e18;
+        if (o.upper_wad) risk.upper_ltv = finite_number(o.upper_wad->str(), "граница Aave") / 1e18;
+        result.observed_risk = std::move(risk);
         auto metrics = "Aave HF_wad=" + o.hf_wad.str() + " LT_bps=" + o.lt_bps.str() +
                              " collateral_base=" + o.collateral_base.str() + " debt_base=" + o.debt_base.str();
         if (o.debt_base == 0) metrics += " LTV=0";

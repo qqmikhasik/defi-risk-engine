@@ -27,3 +27,10 @@ with tempfile.TemporaryDirectory() as tmp:
     for suffix,values in (("old",["1","2"]),("new",["1","3"])):
         out=subprocess.check_output([str(probe),"rates",str(m),suffix,str(n+1),str(t+12)],text=True)
         assert out.split()==values,(suffix,out)
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE metadata SET value='historical' WHERE key='order'")
+    m.write_text("schema=1\nversion=fork-test\nfile=fork.sqlite\nsha256="
+                 + hashlib.sha256(path.read_bytes()).hexdigest() + "\n")
+    fixed = subprocess.run([str(probe), "rates", str(m), "new", str(n + 1), str(t + 12)],
+                           capture_output=True, text=True)
+    assert fixed.returncode == 1 and "Противоречивые хеши" in fixed.stderr, fixed

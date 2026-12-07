@@ -75,6 +75,15 @@ with tempfile.TemporaryDirectory() as tmp:
     for contents,expected in cases:
         (dest/"error.conf").write_text(contents)
         assert expected in run(dest,"error.conf",success=False).stderr
+    # Ошибочный путь журнала не должен повредить ни конфиг, ни набор, ни его жёсткую ссылку.
+    import os
+    for target in ("error.conf", "control-v1.manifest", "control-v1.sqlite", "linked.sqlite"):
+        if target == "linked.sqlite":
+            os.link(dest / "control-v1.sqlite", dest / target)
+        (dest / "error.conf").write_text(original + "journal=" + target + "\n")
+        before = (dest / target).read_bytes()
+        assert "должны различаться" in run(dest, "error.conf", success=False).stderr
+        assert (dest / target).read_bytes() == before
     path=dest/"control-v1.sqlite"
     data=bytearray(path.read_bytes()); data[-1]^=1; path.write_bytes(data)
     err=run(dest,success=False).stderr

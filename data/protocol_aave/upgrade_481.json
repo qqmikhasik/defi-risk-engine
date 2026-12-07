@@ -1,0 +1,88 @@
+{
+  "chain_id": 1,
+  "pool": "0x87870bca3f3fd6335c3f4ce8392d69350b4fa4e2",
+  "payload_executed": {
+    "eventName": "PayloadExecuted",
+    "args": {
+      "payloadId": 481
+    },
+    "address": "0xdabad81af85554e9ae636395611c58f7ec1aaec5",
+    "topics": [
+      "0xda6084bb0aa902a7f6da10ba185d4aa129414651c90772417eff02a52112af2a"
+    ],
+    "data": "0x00000000000000000000000000000000000000000000000000000000000001e1",
+    "blockHash": "0xb5bd7590c8472179d1fca45c3187fde515245424a7f1144b4eda7e5355a90d30",
+    "blockNumber": "26392162",
+    "blockTimestamp": "1794405875",
+    "transactionHash": "0x92d593767fddcb90f69d9c816dbeca54046ff2afe66e5fdb348da43f52560ffe",
+    "transactionIndex": 297,
+    "logIndex": 955,
+    "removed": false
+  },
+  "governance_event": {
+    "type": 10,
+    "title": "",
+    "timestamp": 1794405875,
+    "addresses": null,
+    "txInfo": {
+      "id": 481,
+      "hash": "0x92d593767fddcb90f69d9c816dbeca54046ff2afe66e5fdb348da43f52560ffe",
+      "chainId": 1,
+      "hashLoading": false
+    }
+  },
+  "payload": {
+    "creator": "0x430C5b2dAAD87227F15412ab15F04c7371808f71",
+    "maximumAccessLevelRequired": 1,
+    "state": 3,
+    "createdAt": 1793965487,
+    "queuedAt": 1794319451,
+    "executedAt": 1794405875,
+    "cancelledAt": 0,
+    "expirationTime": 1796989487,
+    "delay": 86400,
+    "gracePeriod": 604800,
+    "actions": [
+      {
+        "target": "0xeEE482166c4C892e4B68bCAaEb3145506B235b80",
+        "withDelegateCall": true,
+        "accessLevel": 1,
+        "value": "0",
+        "signature": "execute()",
+        "callData": "0x"
+      },
+      {
+        "target": "0x08001e24d6906fFdbe16012059cD04A7770D83B8",
+        "withDelegateCall": true,
+        "accessLevel": 1,
+        "value": "0",
+        "signature": "execute()",
+        "callData": "0x"
+      }
+    ],
+    "id": 481,
+    "chainId": 1,
+    "payloadsController": "0xdAbad81aF85554E9ae636395611C58F7eC1aAEc5"
+  },
+  "address_book_records": [
+    {
+      "revision": 11,
+      "source_line": "address internal constant POOL_IMPL = 0x728a138A4823392C2EFA55e028d434F526fE03CF;",
+      "source": "https://github.com/aave-dao/aave-address-book/blob/ccfb0f9160a99fed3ab798044f0181f8b1372c6f/src/AaveV3Ethereum.sol",
+      "blob": "881c61e885fa742a539150b9cba80a4b358db892"
+    },
+    {
+      "revision": 12,
+      "source_line": "address internal constant POOL_IMPL = 0x4295Fe69b3e978Eb511e4558B4407AD871612fCb;",
+      "source": "https://github.com/aave-dao/aave-address-book/blob/403bd13a1dff79bfe197e41ef10896620cf78359/src/AaveV3Ethereum.sol",
+      "blob": "447f2781a8515e4045f44a6dea0b07559853f628"
+    }
+  ],
+  "sources": {
+    "event": "https://github.com/aave-dao/aave-governance-cache/blob/70a0eaeaad9c5a731416c9432969a4722f0b7b2b/cache/1/events/0xdAbad81aF85554E9ae636395611C58F7eC1aAEc5.json#L31509-L31526",
+    "payload": "https://github.com/aave-dao/aave-governance-cache/blob/70a0eaeaad9c5a731416c9432969a4722f0b7b2b/cache/ui/mainnet/proposals/proposal_541.json",
+    "governance_event": "https://github.com/aave-dao/aave-governance-cache/blob/70a0eaeaad9c5a731416c9432969a4722f0b7b2b/cache/ui/mainnet/events/proposal_541_events.json",
+    "revision_guards": "https://github.com/aave/protocol-v3.8-upgrade/blob/e5ff82ea78149eef743ddf8ce7caffc0d56484e8/src/UpgradePayload.sol",
+    "indexed_proxy_event": "https://signerscan.com/protocol/aave"
+  }
+}

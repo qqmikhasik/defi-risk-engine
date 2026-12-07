@@ -85,6 +85,18 @@ MarketHistory::MarketHistory(const Dataset& data, const RunSettings& settings) :
     auto order = data.meta("order");
     delivery_order_ = order == "delivery";
     if (order != "delivery" && order != "historical") throw std::invalid_argument("Неизвестный порядок входных событий");
+    if (!delivery_order_) {
+        std::string identities = "SELECT number,hash FROM blocks";
+        if (!data.query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='rate_trades'").empty())
+            identities += " UNION ALL SELECT number,hash FROM rate_trades";
+        const auto conflicts = data.query(("SELECT number FROM (" + identities +
+            ") GROUP BY number HAVING MIN(hash) != MAX(hash) LIMIT 1").c_str());
+        if (!conflicts.empty())
+            throw std::invalid_argument("Противоречивые хеши исторического блока " + field(conflicts.front(),0));
+        if (!data.query("SELECT 1 FROM blocks b JOIN blocks p ON p.number=b.number-1 "
+                        "WHERE b.parent != p.hash LIMIT 1").empty())
+            throw std::invalid_argument("Родитель исторического блока не соответствует предыдущему блоку");
+    }
     records_ = data.query((query + (order == "delivery" ? "ORDER BY d.sequence" :
         "ORDER BY b.number,(d.kind='end_block'),d.log_index,d.sequence")).c_str());
     if (records_.empty()) throw std::invalid_argument("В наборе нет событий");

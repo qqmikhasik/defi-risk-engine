@@ -49,13 +49,14 @@ int run_backtest(const RunSettings& settings, bool step) {
     }
     JournalContext context;
     context.network=data.meta("network"); context.dataset_version=data.version;
+    context.provenance=data.meta("provenance");
     context.dataset_sha256=data.digest; context.start_block=start;
     context.opening_costs=observation->costs; context.initial_position=p;
     context.initial_oracle_value_of_collateral=collateral_value(p.collateral,observation->oracle);
     RunJournal journal(settings,context);
     ConsoleOutput console(std::cout,settings);
     console.legend();
-    if (data.meta("provenance") == "historical_simulated_execution")
+    if (context.provenance == "historical_simulated_execution")
         std::cout << "Блоки Ethereum. Открытие, расходы и недостающие котировки синтетические.\n";
     if (source.uses_twap()) std::cout << "Фактор риска: implied rate Pendle.\n";
     else std::cout << "Фактор риска: рост долга и depeg. Верхняя граница LTV по сценарию:\n";

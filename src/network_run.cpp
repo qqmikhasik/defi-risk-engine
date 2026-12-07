@@ -593,6 +593,7 @@ int run_market(const RunSettings& settings, bool replay) {
 
     JournalContext context;
     context.start_block = source.start;
+    context.provenance = replay ? "recorded_delivery" : "ethereum_rpc";
     context.dataset_version = source.version;
     context.dataset_sha256 = source.digest;
     context.opening_costs = initial.risk && settings.mode != "live" ? initial.risk->costs : Costs{};

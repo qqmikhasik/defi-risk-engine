@@ -335,6 +335,7 @@ std::string encode_header(const RunSettings& settings, const JournalContext& con
     header.add("program_version", json_string(context.program_version));
     header.add("settings", std::move(effective).finish());
     header.add("network", json_string(context.network));
+    header.add("provenance", context.provenance.empty() ? "null" : json_string(context.provenance));
     header.add("dataset_version", context.dataset_version.empty() ? "null" :
                                      json_string(context.dataset_version));
     header.add("dataset_sha256", context.dataset_sha256.empty() ? "null" :

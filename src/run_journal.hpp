@@ -19,6 +19,7 @@ struct JournalContext {
     std::string network{"ethereum"};       ///< Сеть наблюдаемого рынка.
     std::string dataset_version;           ///< Версия фиксированного набора.
     std::string dataset_sha256;            ///< SHA-256 фиксированного набора.
+    std::string provenance;                ///< Источник рыночных данных и условия имитации.
     BlockRef start_block;                  ///< Блок исходного снимка.
     Costs opening_costs;                  ///< Расходы на открытие виртуальной позиции.
     Position initial_position;            ///< Исходные балансы после открытия.

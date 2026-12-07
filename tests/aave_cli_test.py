@@ -56,6 +56,9 @@ def check(binary, folder, market, dataset, mode):
     assert "Неизвестная реализация" in records[2]["reason"]
     assert "Блок 4: изменена ставка" in records[3]["reason"]
     assert f"L_U_wad={9*WAD*975//(10*980)}" in records[3]["reason"]
+    risk = records[3]["observed_risk"]
+    assert risk["health_factor"] == 1 and risk["ltv"] > 0
+    assert abs(risk["upper_ltv"] - (9 * 975) / (10 * 980)) < 1e-12
     assert not records[3]["operations"], records[3]
     report = json.loads(proc.stdout.splitlines()[-1])
     assert report["liquidations"] == int(not live)
