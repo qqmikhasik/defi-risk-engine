@@ -8,6 +8,7 @@ from pathlib import Path
 import sqlite3
 import sys
 import time
+import urllib.error
 
 from protocol_snapshot import Rpc, address, hex_input
 from protocol_oracle_history import calldata, words
@@ -191,9 +192,17 @@ def trading_fields(row, synthetic):
 
 
 def print_row(row, mode, synthetic=False):
-    result = evaluate(row, mode)
+    if mode == "live":
+        result = evaluate(row, mode)
+        collateral, debt = row["collateral"], row["debt"]
+    else:
+        # Балансы виртуальной позиции принадлежат исполнителю. Для её открытия
+        # и переоценки на этом блоке достаточно данных резерва и рынка.
+        known = int(KNOWN.get(row["revision"]) == row["implementation"])
+        result = (0, row["lt_bps"], 0, 0, known, "none", 0, 0)
+        collateral = debt = 0
     fields = [row["number"], hex_input(row["hash"], 32), hex_input(row["parent"], 32), row["timestamp"],
-              hex_input(row["implementation"], 20), row["revision"], row["collateral"], row["debt"], *result]
+              hex_input(row["implementation"], 20), row["revision"], collateral, debt, *result]
     rate = row.get("discount_rate_wad")
     bound = discount_upper(result[1], rate, WAD // 100, max(0, row["maturity"] - row["timestamp"])) if rate is not None else "-"
     fields.extend([rate if rate is not None else "-", bound, row.get("discount_updates", 0)])
@@ -203,7 +212,26 @@ def print_row(row, mode, synthetic=False):
     print(*fields, sep="\t", flush=True)
 
 
-def stream(rpc, pt, account, mode, pause=time.sleep):
+class AaveRpc(Rpc):
+    @staticmethod
+    def result(response, req_id, method):
+        error = response.get("error", {})
+        message = str(error.get("message", "")).lower()
+        if error.get("code") in (-32005, 429, 502, 503, 504) or any(
+                word in message for word in ("header not found", "not canonical", "rate limit", "timeout")):
+            raise ConnectionError(f"{method}: {message}")
+        return Rpc.result(response, req_id, method)
+
+    def request(self, payload):
+        try:
+            return super().request(payload)
+        except urllib.error.HTTPError as exc:
+            if exc.code in (408, 429) or exc.code >= 500:
+                raise
+            raise ValueError(f"Узел отказал в чтении Aave, HTTP {exc.code}") from exc
+
+
+def stream(rpc, pt, account, pause=time.sleep):
     """Читает следующее состояние только после успешного чтения всех полей текущего."""
     headers = {}
     interrupted = False
@@ -239,9 +267,6 @@ def stream(rpc, pt, account, mode, pause=time.sleep):
             row = read_position(rpc, header, pt, account)
             yield row
             headers[number] = block_hash
-            if interrupted and number == height:
-                # На серии пропущенных блоков решение разрешается только на подтверждённой вершине.
-                continue
         except (OSError, http.client.IncompleteRead):
             if not interrupted and headers:
                 tip = next(reversed(headers))
@@ -267,30 +292,50 @@ def main():
             meta = dict(db.execute("SELECT name,value FROM aave_meta"))
             if meta["market"] != pt or meta["chain_id"] != "1" or not meta["version"]:
                 raise ValueError("рынок или версия набора Aave не совпадают")
+            ordered = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='aave_events'").fetchone()
+            query = ("SELECT sequence,record FROM aave_events ORDER BY sequence" if ordered else
+                     "SELECT number,snapshot FROM aave_blocks ORDER BY number")
             digest = hashlib.sha256()
             count = 0
-            for number, record in db.execute("SELECT number,snapshot FROM aave_blocks ORDER BY number"):
-                if json.loads(record)["number"] != number:
+            for key, record in db.execute(query):
+                if ordered and key != count+1:
+                    raise ValueError("пропуск номера доставки Aave")
+                if not ordered and json.loads(record)["number"] != key:
                     raise ValueError("номер блока расходится с ключом набора Aave")
                 digest.update((record + "\n").encode())
                 count += 1
             if not count or digest.hexdigest() != meta["sha256"]:
-                raise ValueError("изменён набор Aave или он пуст")
+                raise ValueError(f"Набор Aave {path.name}, версия {meta['version']}: "
+                                 f"ожидается {meta['sha256']}, получен {digest.hexdigest()}")
             provenance = meta.get("provenance", "fixed_aave_snapshot")
             if provenance not in ("synthetic_aave", "fixed_aave_snapshot"):
                 raise ValueError("неизвестное происхождение данных Aave")
             print("META", meta["version"], meta["sha256"], provenance, sep="\t", flush=True)
-            for (record,) in db.execute("SELECT snapshot FROM aave_blocks ORDER BY number"):
-                print_row(json.loads(record), args.mode, meta.get("provenance") == "synthetic_aave")
+            for _, record in db.execute(query):
+                row = json.loads(record)
+                kind = row.get("event", "end_block")
+                if ordered and kind in ("interrupted", "reorg", "recovered"):
+                    print(kind.upper(), int(row["number"]), hex_input(row["hash"],32), sep="\t", flush=True)
+                elif kind == "end_block":
+                    print_row(row, args.mode, provenance == "synthetic_aave")
+                else:
+                    raise ValueError("неизвестный вид события Aave")
         return
     if args.mode == "paper-trading":
         raise ValueError("нет проверенных котировок и расходов для открытия виртуальной позиции Aave")
     account = hex_input(args.account, 20)
-    rpc = Rpc(args.source)
-    if int(rpc.read("eth_chainId", []), 16) != 1:
+    rpc = AaveRpc(args.source)
+    while True:
+        try:
+            chain_id = int(rpc.read("eth_chainId", []), 16)
+            break
+        except (OSError, http.client.IncompleteRead):
+            print("Ожидание связи с узлом Aave до начального снимка", file=sys.stderr, flush=True)
+            time.sleep(1)
+    if chain_id != 1:
         raise ValueError("ожидается Ethereum Core")
     print("META", "ethereum-mainnet", "-", sep="\t", flush=True)
-    for record in stream(rpc, pt, account, args.mode):
+    for record in stream(rpc, pt, account):
         if isinstance(record, tuple):
             print(*record, sep="\t", flush=True)
         else:

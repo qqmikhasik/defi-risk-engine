@@ -64,7 +64,7 @@ class AaveTest(unittest.TestCase):
                 self.assertEqual(lines[0][0:2], ["META", "synthetic-aave-k3"])
                 self.assertEqual(len({len(line) for line in lines[1:]}), 1)
                 self.assertTrue(all(len(line) > 25 for line in lines[1:]))
-                self.assertEqual([r[13] for r in lines[1:]], ["none"] * 4 + ["warn" if mode == "live" else "assumed_full"] * 2)
+                self.assertEqual([r[13] for r in lines[1:]], ["none"] * 4 + ["warn" if mode == "live" else "none"] * 2)
                 self.assertEqual(lines[4][17:19], [str(9*WAD*975//(10*980)), "1"])
 
     def test_disconnect_backfill_and_same_height_reorganization(self):
@@ -87,7 +87,7 @@ class AaveTest(unittest.TestCase):
                     return hex(value)
                 return header(int(params[0], 16))
         with patch("aave_source.read_position", side_effect=lambda _, h, *args: h):
-            events = stream(Node(), "", "", "live", lambda _: None)
+            events = stream(Node(), "", "", lambda _: None)
             self.assertEqual([int(next(events)["number"], 16) for _ in range(3)], [100, 101, 102])
             self.assertEqual(next(events), ("INTERRUPTED", 102, header(102)["hash"]))
             self.assertEqual([int(next(events)["number"], 16) for _ in range(12)], list(range(103, 115)))
