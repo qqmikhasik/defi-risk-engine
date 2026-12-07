@@ -67,7 +67,8 @@ def record_scenario(path):
                     ("usdc_to_base", "base_to_pt"), first=True)
         write_event(Delivery("log", second, index=8))
         write_event(Delivery("log", second, index=7))
-        write_event(Delivery("end_block", second, observation=observation(second),
+        # Источник подтвердил price() протокола, хотя его фид помечен устаревшим (FR-DATA-07/К2).
+        write_event(Delivery("end_block", second, issue="stale_oracle_feed", observation=observation(second),
                              parent_timestamp=first.timestamp),
                     ("pt_to_base", "base_to_usdc", "base_to_usdc"))
         write_event(Delivery("interrupted", second, issue="disconnected"))
@@ -225,6 +226,10 @@ def main():
         assert [event["decision"]["action"] if event["decision"] else None for event in events] == [
             None, None, "hold", None, None, "hold"]
         assert all(event["position"]["debt_usdc"] == "1000" for event in events)
+        stale = next(event for event in events if event["issue"] == "stale_oracle_feed")
+        assert stale["status"] == "applied" and stale["decision"]["action"] == "hold"
+        assert stale["observed_oracle_price"] == PRICE and stale["decision"]["ltv"] == 0.5
+        assert "устаревшее значение фида" in stale["reason"]
         verify_pending_at_eof(binary, directory)
         rejects_unknown_live_oracle(binary, directory)
 

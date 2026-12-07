@@ -370,6 +370,7 @@ std::string encode_observed_risk(const std::optional<ObservedRisk>& risk) {
     json.add("liquidation_probability", risk->liquidation_probability ?
              decimal(*risk->liquidation_probability) : "null");
     json.add("warning", json_string(risk->warning));
+    if (!risk->oracle_component.empty()) json.add("oracle_component", json_string(risk->oracle_component));
     return std::move(json).finish();
 }
 
@@ -502,6 +503,7 @@ void print_observed_risk(std::ostream& output, const ObservedRisk& risk) {
     if (!risk.warning.empty()) {
         output << ". " << risk.warning;
     }
+    if (!risk.oracle_component.empty()) output << ". Оракул Ojo использует " << risk.oracle_component;
 }
 
 void print_costs(std::ostream& output, const Costs& costs) {

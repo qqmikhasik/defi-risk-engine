@@ -119,12 +119,12 @@ def serve_archive():
             reply_to_stdout(replies[key])
 
 
-def fixture_environment(directory):
+def fixture_environment(directory, fixture_file=__file__):
     lift = directory / "bin"
     lift.mkdir()
     shim = lift / "python3"
     production = shlex.quote(str(ROOT / "tools/market_stream.py"))
-    test_file = shlex.quote(str(Path(__file__).resolve()))
+    test_file = shlex.quote(str(Path(fixture_file).resolve()))
     python = shlex.quote(sys.executable)
     shim.write_text("#!/bin/sh\n"
                     f'if [ "$#" -eq 2 ] && [ "$1" = "-B" ] && [ "$2" = {production} ]; then\n'
