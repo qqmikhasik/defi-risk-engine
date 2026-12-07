@@ -298,7 +298,8 @@ std::optional<RiskAssessment> linear_risk(MarketHistory& market, const RunSettin
 
 std::optional<RiskAssessment> market_risk(EventSource& market,const MarketObservation& obs,
     std::int64_t maturity,const RunSettings& settings,const Position& p,const Event& e,
-    const std::optional<ExitQuote>&,std::optional<MarketForecast> forecast) {
+    const std::optional<ExitQuote>&,std::optional<MarketForecast> forecast,
+    std::optional<double> linear_upper) {
     const auto* o = &obs;
     const auto value = collateral_value(p.collateral,o->oracle);
     if (value == 0) return {};
@@ -316,7 +317,11 @@ std::optional<RiskAssessment> market_risk(EventSource& market,const MarketObserv
     if (forecast) {
         r.upper = forecast->upper_ltv;
         r.liquidation_probability = forecast->liquidation_probability;
-    } else r.upper = linear_upper_ltv(real(o->lltv_wad)/1e18,settings.depeg,borrow_growth(o->stress_rate,o->switch_seconds));
+    } else if (linear_upper) {
+        r.upper = *linear_upper;
+    } else {
+        r.upper = linear_upper_ltv(threshold,settings.depeg,borrow_growth(o->stress_rate,o->switch_seconds));
+    }
     const double equity = v + real(p.cash) - debt;
     r.lower = equity > 0 ? lower_ltv(r.target,equity,real(o->rebalance_cost),o->pt_yield,o->borrow_apr,.25) : 0;
     const auto target = std::min(r.target,r.upper);
@@ -378,7 +383,7 @@ std::optional<RiskAssessment> market_risk(EventSource& market,const MarketObserv
     auto grown = quantize(debt * borrow_growth(o->debt_rate,
         std::max<std::int64_t>(0,maturity-e.block.timestamp)),true);
     auto due = grown + o->costs.gas + o->costs.protocol_fee;
-    if (proceeds && *proceeds >= due) r.hold_usdc = *proceeds-due;
+    if (proceeds) r.hold_usdc.emplace(p.cash + *proceeds, due);
     return r;
 }
 }

@@ -77,8 +77,9 @@ std::string amount(const UInt256& value) {
     return json_string(value.str());
 }
 
-std::string optional_amount(const std::optional<UInt256>& value) {
-    return value ? amount(*value) : "null";
+template<class Amount>
+std::string optional_amount(const std::optional<Amount>& value) {
+    return value ? json_string(value->str()) : "null";
 }
 
 std::string_view json_bool(bool value) {
@@ -424,10 +425,7 @@ std::optional<std::string> equity(const Position& position,
         return std::nullopt;
     }
     const UInt256 assets = position.cash + oracle_collateral.value_or(UInt256{});
-    if (assets < position.debt) {
-        return "-" + (position.debt - assets).str();
-    }
-    return (assets - position.debt).str();
+    return NetUsdc(assets, position.debt).str();
 }
 
 Costs total_cost(const Costs& first, const Costs& second) {

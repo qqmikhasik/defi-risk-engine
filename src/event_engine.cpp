@@ -11,6 +11,19 @@
 #include <utility>
 
 namespace defi_risk {
+
+NetUsdc::NetUsdc(const UInt256& assets, const UInt256& due)
+    : deficit_(assets < due), magnitude_(deficit_ ? due - assets : assets - due) {}
+
+std::strong_ordering NetUsdc::operator<=>(const NetUsdc& other) const {
+    if (deficit_ != other.deficit_) return other.deficit_ <=> deficit_;
+    return deficit_ ? other.magnitude_ <=> magnitude_ : magnitude_ <=> other.magnitude_;
+}
+
+std::string NetUsdc::str() const {
+    return deficit_ ? "-" + magnitude_.str() : magnitude_.str();
+}
+
 namespace {
 
 std::string issue_reason(DataIssue issue) {
@@ -279,9 +292,7 @@ Decision choose_action(const Position& position, const RiskAssessment& risk,
     decision.costs = event.costs;
     if (quote) {
         const UInt256 due = position.debt + fixed_cost(event.costs);
-        if (quote->usdc_amount >= due) {
-            decision.exit_usdc = quote->usdc_amount - due;
-        }
+        decision.exit_usdc.emplace(position.cash + quote->usdc_amount, due);
     }
 
     if (risk.ltv > risk.upper || risk.reserve_ltv.value_or(0) > risk.upper) {
@@ -301,7 +312,9 @@ Decision choose_action(const Position& position, const RiskAssessment& risk,
         decision.reason = "Фактический LTV ниже нижней границы и меньше действующей цели";
         decision.debt_amount = risk.increase_debt.value_or(UInt256{});
     } else {
-        decision.reason = "Превышения верхней границы и условий для закрытия и наращивания нет";
+        decision.reason = decision.exit_usdc && risk.hold_usdc
+            ? "Нет условий для изменения плеча; досрочный выход не выгоднее удержания"
+            : "Нет условий для изменения плеча; для сравнения выхода и удержания не хватает котировки";
     }
     return decision;
 }
@@ -433,6 +446,7 @@ void EventEngine::apply_market(const Event& event, State& state, EventResult& re
     if (!state.position.open) {
         return;
     }
+    state.position.collateral = state.position.collateral + event.accrued_collateral;
     if (state.position.borrow_shares && event.morpho_borrow_index) {
         if (event.accrued_debt != 0) {
             throw std::invalid_argument("Для долей Morpho проценты уже учтены в рыночном индексе");
