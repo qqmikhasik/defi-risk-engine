@@ -377,6 +377,51 @@ std::string encode_observed_risk(const std::optional<ObservedRisk>& risk) {
     return std::move(json).finish();
 }
 
+std::string encode_risk_basis(const EventResult& result) {
+    auto basis = result.last_decision_basis;
+    std::string source, limits;
+    if (result.decision) {
+        basis.emplace(result.event, *result.decision);
+        source = "decision";
+    } else if (basis) {
+        source = "last_confirmed_decision";
+        limits = "Оценка относится к указанному ранее решению. Исполнение по ней на текущем событии недоступно.";
+    }
+
+    JsonObject json;
+    if (basis) {
+        json.add("block", encode_block(basis->block));
+        json.add("log_index", basis->log_index ? std::to_string(*basis->log_index) : "null");
+        json.add("action", json_string(english_action(basis->action)));
+        json.add("ltv", decimal(basis->ltv));
+        json.add("lower_ltv", decimal(basis->lower));
+        json.add("upper_ltv", decimal(basis->upper));
+        json.add("liquidation_probability", basis->probability ? decimal(*basis->probability) : "null");
+        json.add("estimated_costs", encode_costs(basis->costs));
+        if (!basis->probability) {
+            if (!limits.empty()) limits += " ";
+            limits += "Вероятностный прогноз для этой оценки отсутствует.";
+        }
+    } else {
+        const auto& observed = result.observed_risk;
+        source = observed ? "protocol_observation" : "unavailable";
+        json.add("block", observed ? encode_block(result.event.block) : "null");
+        json.add("log_index", "null");
+        json.add("action", "null");
+        json.add("ltv", observed ? decimal(observed->ltv) : "null");
+        json.add("lower_ltv", "null");
+        json.add("upper_ltv", observed && observed->upper_ltv ? decimal(*observed->upper_ltv) : "null");
+        json.add("liquidation_probability", observed && observed->liquidation_probability ?
+                 decimal(*observed->liquidation_probability) : "null");
+        json.add("estimated_costs", "null");
+        limits = observed ? "Доступны показатели наблюдаемого протокола. Полного расчёта действия на принятой ветви ещё нет."
+                          : "На принятой ветви ещё нет достоверной оценки риска и стоимости действия.";
+    }
+    json.add("source", json_string(source));
+    json.add("limits", json_string(limits));
+    return std::move(json).finish();
+}
+
 std::string encode_record(const EventResult& result, const std::optional<UInt256>& value) {
     const Event& event = result.event;
     JsonObject json;
@@ -395,6 +440,8 @@ std::string encode_record(const EventResult& result, const std::optional<UInt256
     json.add("oracle_collateral_usdc", optional_amount(value));
     json.add("cumulative_costs", encode_costs(result.cumulative_costs));
     json.add("decision", encode_decision(result.decision));
+    if (result.decision || !result.reason.empty() || (result.observed_risk && !result.observed_risk->warning.empty()))
+        json.add("risk_basis", encode_risk_basis(result));
     json.add("observed_risk", encode_observed_risk(result.observed_risk));
     json.add("exit_quote", encode_quote(result.exit_quote));
     json.add("unavailable_leg", result.unavailable_leg ?

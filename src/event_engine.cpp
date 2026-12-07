@@ -16,6 +16,12 @@ Costs Costs::operator+(const Costs& other) const {
     return {protocol_fee + other.protocol_fee, gas + other.gas, slippage + other.slippage};
 }
 
+DecisionBasis::DecisionBasis(const Event& event, const Decision& decision)
+    : block(event.block), log_index(event.log_index), action(decision.action), ltv(decision.risk.ltv),
+      lower(decision.risk.lower), upper(decision.risk.upper),
+      probability(decision.risk.probability_available ? std::optional{decision.risk.liquidation_probability}
+                                                      : std::nullopt), costs(decision.costs) {}
+
 NetUsdc::NetUsdc(const UInt256& assets, const UInt256& due)
     : deficit_(assets < due), magnitude_(deficit_ ? due - assets : assets - due) {}
 
@@ -314,6 +320,7 @@ Decision choose_action(const Position& position, const RiskAssessment& risk,
         decision.reason = "Фактический LTV ниже нижней границы и меньше действующей цели";
         decision.debt_amount = risk.increase_debt.value_or(UInt256{});
     } else {
+        decision.costs = {};
         decision.reason = decision.exit_usdc && risk.hold_usdc
             ? "Нет условий для изменения плеча; досрочный выход не выгоднее удержания"
             : "Нет условий для изменения плеча; для сравнения выхода и удержания не хватает котировки";
@@ -437,6 +444,7 @@ void EventEngine::populate(const State& state, EventResult& result) const {
     result.position = state.position;
     result.cumulative_costs = state.costs;
     result.pending_order = state.pending;
+    if (continuity_known_) result.last_decision_basis = state.last_basis;
 }
 
 void EventEngine::apply_market(const Event& event, State& state, EventResult& result) const {
@@ -562,6 +570,8 @@ void EventEngine::decide(const Event& event, State& state, EventResult& result) 
         result.decision.reset();
         return;
     }
+    if (event.issue == DataIssue::none)
+        state.last_basis.emplace(event, *result.decision);
     auto execution = execution_.on_decision(event, *result.decision);
     result.recommendation = std::move(execution.recommendation);
     if (execution.order) {
