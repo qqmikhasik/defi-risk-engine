@@ -78,7 +78,7 @@ MarketHistory::MarketHistory(const Dataset& data, const RunSettings& settings) :
     if (historical_overlay && !indexed_morpho_)
         throw std::invalid_argument("Исторический сценарий требует рыночные индексы Morpho");
     maturity_ = std::stoll(data.meta("maturity"));
-    epsilon_ = settings.epsilon;
+    twap_config_ = settings.twap_config();
     if (twap_) {
         const auto days = std::stoll(data.meta("calibration_days"));
         if (days!=1 && days!=3 && days!=7 && days!=14) throw std::invalid_argument("calibration_days: 1, 3, 7 или 14");
@@ -192,13 +192,11 @@ std::optional<MarketForecast> MarketHistory::forecast(const Position& p,const Ev
         const auto seconds=data_.query("SELECT duration FROM pendle_twap WHERE hash=?",{e.block.hash});
         if (seconds.empty()) return {};
         TwapRiskInput inputs{trades,e.block.timestamp,maturity_,std::stoll(field(seconds[0],0)),real(o.lltv_wad)/1e18};
-        TwapRiskConfig config;
-        config.epsilon=epsilon_;
         auto model=calibrate_twap_jumps(trades,since,e.block.timestamp);
         // FNV-1a над хешем блока стабилен между процессами и не зависит от std::hash.
         std::uint64_t event_key=14695981039346656037ULL;
         for (unsigned char c:e.block.hash) event_key=(event_key^c)*1099511628211ULL;
-        last_forecast_=estimate_twap_risk(inputs,model,config,event_key);
+        last_forecast_=estimate_twap_risk(inputs,model,twap_config_,event_key);
         forecast_at_=e.block.timestamp;
         forecast_block_=e.block.hash;
     }

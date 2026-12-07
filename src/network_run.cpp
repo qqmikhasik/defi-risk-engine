@@ -647,8 +647,7 @@ public:
             const TwapRiskInput input{trades, event.block.timestamp, *snapshot.expiry,
                                      *snapshot.twap_duration,
                                      finite_number(snapshot.lltv.str(), "LLTV") / 1e18};
-            TwapRiskConfig config;
-            config.epsilon = settings.epsilon;
+            const auto config = settings.twap_config();
             try {
                 const auto model = calibrate_twap_jumps(trades, since, event.block.timestamp);
                 if (snapshot.hybrid) {

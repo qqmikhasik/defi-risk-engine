@@ -71,6 +71,10 @@ def serve():
             response = wire_event(event) if event else ["EOF"]
         elif op == "HISTORY" and mode in ("forecast", "linear"):
             response = ["HISTORY", f"{h.timestamp - 14 * 86400}:60000000000000000:{h.hash}"]
+        elif op == "HISTORY" and mode in ("short_horizon", "long_horizon"):
+            # Постоянная частота сделок и чередование ставок заранее задают входы сетевого прогноза.
+            response = ["HISTORY", *[f"{h.timestamp - (336-i)*3600}:{(6 + i%3*8)*10**16}:{h.hash}"
+                                     for i in range(337)]]
         elif op == "QUOTE" and mode != "archive":
             response = ["QUOTE", request[3], "-", "0"]
         else:
@@ -87,13 +91,19 @@ def verify(binary):
         directory = Path(scratch)
         environment = fixture_environment(directory, __file__)
         cases = [(i, "archive") for i in range(len(rows))]
-        cases.extend((0, mode) for mode in ("forecast", "linear", "mismatch", "wrong_active"))
+        cases.extend((0, mode) for mode in ("forecast", "linear", "mismatch", "wrong_active",
+                                                "short_horizon", "long_horizon"))
+        forecast_limits = {}
         for i, mode in cases:
             row = rows[i]
             config = directory / "run.conf"
             journal = directory / f"{mode}-{i}.gz"
             config.write_text(f"mode=live\nmarket={row['market_id']}\naccount={row['account']}\n"
                               f"rpc=https://archive.invalid\njournal={journal}\n", encoding="utf-8")
+            if mode in ("short_horizon", "long_horizon"):
+                horizon = 60 if mode == "short_horizon" else 10800
+                with config.open("a", encoding="utf-8") as settings:
+                    settings.write(f"twap_horizon_seconds={horizon}\ntwap_paths=127\ntwap_seed=5\n")
             result = subprocess.run([binary, "--config", str(config)], cwd=directory,
                                     env={**environment, "DRE_HYBRID_INDEX": str(i), "DRE_HYBRID_CASE": mode},
                                     encoding="utf-8", capture_output=True, timeout=20)
@@ -115,9 +125,12 @@ def verify(binary):
             assert f"использует {chosen}" in result.stdout
             if mode == "archive":
                 assert row["active_feed"] == (row["twap_feed"] if twap <= linear else row["linear_feed"])
+            if mode in ("short_horizon", "long_horizon"):
+                forecast_limits[mode] = risk["upper_ltv"]
             if mode in ("forecast", "linear"):
                 assert risk["liquidation_probability"] == 0 and 0 < risk["upper_ltv"] < 1, risk
                 assert event["decision"] is not None, event
+        assert 0 < forecast_limits["long_horizon"] < forecast_limits["short_horizon"] < 1, forecast_limits
     print(f"{len(rows)} архивных цен и активных фидов Ojo, прогноз на контрольной позиции, отказ при расхождении")
 
 

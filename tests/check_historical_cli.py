@@ -99,6 +99,25 @@ def check(binary, root):
         assert defaults == {**header["settings"], "target_ltv": .8}
         assert defaults["epsilon"] == .0001 and defaults["depeg"] is None and defaults["interval_minutes"] == 10
 
+        required = config.read_text(encoding="utf-8")
+        def upper_limits(horizon, paths, seed):
+            config.write_text(required + f"twap_horizon_seconds={horizon}\ntwap_paths={paths}\ntwap_seed={seed}\n",
+                              encoding="utf-8")
+            subprocess.run([str(binary), "--config", str(config)], cwd=dest,
+                           capture_output=True, text=True, timeout=30, check=True)
+            with gzip.open(dest / "decisions.jsonl.gz", "rt", encoding="utf-8") as log:
+                run, *events = map(json.loads, log)
+            settings = run["settings"]
+            assert (settings["twap_horizon_seconds"], settings["twap_paths"], settings["twap_seed"]) == (
+                horizon, paths, seed)
+            return [event["decision"]["upper_ltv"] for event in events if event["decision"]]
+
+        reference = upper_limits(10800, 127, 5)
+        assert reference and upper_limits(10800, 127, 5) == reference
+        assert upper_limits(1800, 127, 5) != reference
+        assert upper_limits(10800, 11, 5) != reference
+        assert upper_limits(10800, 127, 7) != reference
+
 
 if __name__ == "__main__":
     check(Path(sys.argv[1]).resolve(), Path(sys.argv[2]).resolve())

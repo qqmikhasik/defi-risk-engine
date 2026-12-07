@@ -336,7 +336,7 @@ std::string encode_header(const RunSettings& settings, const JournalContext& con
     effective.add("interval_minutes", std::to_string(settings.interval_minutes));
 
     if (context.calibration_days) {
-        const TwapRiskConfig model;
+        const auto model = settings.twap_config();
         effective.add("twap_horizon_seconds", std::to_string(model.horizon_seconds));
         effective.add("twap_paths", std::to_string(model.paths));
         effective.add("twap_seed", std::to_string(model.seed));

@@ -2,6 +2,7 @@
 /// @brief FR-MODE-05. Проверка настроек прогона.
 #pragma once
 #include "protocol_uint.hpp"
+#include "risk_model.hpp"
 #include <filesystem>
 #include <map>
 #include <string>
@@ -24,10 +25,16 @@ struct RunSettings {
     std::filesystem::path recording;  ///< Файл записи или повтора сетевой доставки.
     UInt256 capital;  ///< Минимальные единицы USDC (6 знаков).
     double target{.8};  ///< Целевой LTV при открытии и ребалансировке.
-    double epsilon{.0001};  ///< Допустимая вероятность ликвидации на горизонте прогноза.
+    double epsilon{TwapRiskConfig{}.epsilon};  ///< Допустимая вероятность ликвидации на горизонте прогноза.
     double depeg{};  ///< Стрессовое относительное падение цены базового актива.
     bool has_depeg{};  ///< Пользователь задал сценарий depeg.
     unsigned interval_minutes{10};  ///< Период вывода состояния позиции в минутах.
+    std::int64_t twap_horizon_seconds{TwapRiskConfig{}.horizon_seconds};  ///< Горизонт Монте-Карло.
+    std::size_t twap_paths{TwapRiskConfig{}.paths};  ///< Число траекторий на один прогноз.
+    std::uint64_t twap_seed{TwapRiskConfig{}.seed};  ///< Начальное состояние генератора.
+
+    /// Параметры, общие для расчёта TWAP и заголовка журнала.
+    TwapRiskConfig twap_config() const { return {twap_horizon_seconds, epsilon, twap_paths, twap_seed}; }
 };
 
 /// Читает конфигурацию и разрешает пути входных файлов относительно неё.

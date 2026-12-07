@@ -150,7 +150,10 @@ def check_settings(binary, examples, directory, environment):
                    ("depeg", "nan", "[0,1)"), ("interval_minutes", "inf", "[1,4294967295]"),
                    ("interval_minutes", "0", "диапазоне"),
                    ("interval_minutes", "1.5", "целое"),
-                   ("interval_minutes", "4294967296", "диапазоне")]
+                   ("interval_minutes", "4294967296", "диапазоне"),
+                   ("twap_horizon_seconds", "0", "диапазоне"), ("twap_horizon_seconds", "2.5", "целое"),
+                   ("twap_paths", "0", "диапазоне"), ("twap_paths", str(2**64), "диапазоне"),
+                   ("twap_seed", "-1", "диапазоне"), ("twap_seed", str(2**64), "диапазоне")]
         if mode != "live":
             numeric += [("capital", "-1", "положительное"), ("capital", "0", "> 0"),
                         ("capital", "1.0000001", "до 6"), ("capital", "1"+"0"*80, "диапазон")]
@@ -216,6 +219,12 @@ def check_other_defaults(binary, directory, environment):
             if oracle != "aave":
                 expected.update(twap_horizon_seconds=10800, twap_paths=200000, twap_seed=0, calibration_days=14)
             assert actual == expected, (oracle, mode, actual)
+            if oracle != "aave":
+                custom = dict(twap_horizon_seconds=7200, twap_paths=17, twap_seed=2**64-1)
+                result = run_config(binary, run_dir, {**fields, **custom}, wire)
+                assert result.returncode == 0, (oracle, mode, result.stderr)
+                with gzip.open(run_dir / "decisions.jsonl.gz", "rt", encoding="utf-8") as journal:
+                    assert json.loads(next(journal))["settings"] == {**expected, **custom}
 
 
 class MissingMarketNode(EthereumFixture):
