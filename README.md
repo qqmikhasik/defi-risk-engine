@@ -1,23 +1,82 @@
 # DeFi Risk Engine
 
-Консольная программа для оценки риска ликвидации позиции с залогом Pendle PT и долгом в USDC на Morpho и Aave v3. На каждом блоке движок считает долг и стоимость залога, оценивает риск, принимает решение и записывает его причины. Виртуальный приказ, выставленный на блоке N, может исполниться на N + 1. Подключение к Ethereum используется только для чтения. [Требования](docs/requirements/functional.md) · [Архитектура](docs/adr/architecture.md) · [Матрица критериев](docs/acceptance-matrix.md) · [Сценарий защиты](docs/defense.md)
+Консольная программа для оценки риска ликвидации позиции с залогом Pendle PT и долгом в USDC на Morpho и Aave v3. На каждом блоке движок считает долг и стоимость залога, оценивает риск, принимает решение и записывает его причины. Виртуальный приказ, выставленный на блоке N, может исполниться на N + 1. Подключение к Ethereum используется только для чтения. [Требования](docs/requirements/functional.md) · [Архитектура](docs/adr/architecture.md) · [Матрица критериев](docs/acceptance-matrix.md)
 
 Первый пример воспроизводит без сети два блока Aave. Чтобы исследовать свой период, начните с получасового примера Morpho в разделе «История за свой период». В обоих случаях программа выводит капитал и записывает каждое решение в журнал.
 
 ## Первый запуск в Docker
 
-Целевая платформа программы: Linux x86-64. Команды ниже рассчитаны на терминал Linux или WSL. На GitHub откройте нужную версию проекта, выберите **Code → Download ZIP**, распакуйте архив и перейдите в каталог с `Dockerfile`. Если у вас уже есть Git-копия, выполните команды из её корня и сохраните вывод `git rev-parse HEAD` вместе с результатом. Для сборки нужен доступ к Docker Hub и пакетам Ubuntu. Первый запуск ниже использует включённый в образ архив Ethereum mainnet. Программа рассчитывает виртуальную позицию Aave v3 с залогом PT-sUSDe-31JUL2025.
+Команды выполняются в терминале Linux. Для примера подойдёт Ubuntu 24.04 x86-64, в том числе в WSL 2. Для загрузки проекта и сборки образа нужен интернет. Сам тест использует архив Ethereum, включённый в образ.
 
-```sh
-docker build --platform linux/amd64 -t defi-risk-engine:local .
+### 1. Подготовьте Git и Docker
+
+На чистой Ubuntu установите Git и Docker из репозитория Ubuntu и запустите службу. Когда apt предложит продолжить установку `[Y/n]`, нажмите Enter. Если Git и Docker уже работают, перейдите к шагу 2.
+
+```bash
+sudo apt update
+sudo apt install ca-certificates git docker.io docker-buildx
+sudo systemctl start docker
+sudo docker version
+```
+
+В выводе `docker version` должны быть разделы `Client` и `Server`. В примере доступ к системной службе Docker даёт `sudo`. Если у вашего пользователя уже есть доступ к Docker, можно выполнять команды `docker` без `sudo`.
+
+### 2. Создайте рабочую папку и скачайте проект
+
+```bash
+mkdir -p ~/projects
+cd ~/projects
+git clone --branch main https://github.com/qqmikhasik/defi-risk-engine.git
+cd defi-risk-engine
+ls Dockerfile
+git rev-parse --short HEAD
+```
+
+Git создаст папку `~/projects/defi-risk-engine`. Если вы скачали ZIP с GitHub, распакуйте его и перейдите в каталог, в котором `ls Dockerfile` выводит `Dockerfile`. Следующие команды выполняйте из этого каталога.
+
+### 3. Соберите образ
+
+```bash
+sudo docker build --platform linux/amd64 -t defi-risk-engine:local .
+```
+
+Точка в конце команды указывает каталог с исходниками. Docker соберёт программу по `Dockerfile` и сохранит образ под именем `defi-risk-engine:local`.
+
+### 4. Запустите программу без конфига
+
+Из терминала Linux запустите собранный образ. По умолчанию он вызывает `defi-risk-engine --help`. Программа напечатает справку по-русски и завершится с кодом 0. Для справки не нужны интернет, кошелёк и файлы данных.
+
+```bash
+sudo docker run --rm --network none defi-risk-engine:local
+```
+
+В начале справки найдите свой режим. Для `backtest` нужны начальный капитал и исторические данные, для `paper-trading` нужны капитал и адрес узла Ethereum, для `live` нужны публичный адрес счёта и адрес узла. Далее программа объясняет поля `run.conf`, единицы и значения по умолчанию. Например, `target=0.60` задаёт целевое отношение долга к стоимости залога 60 %, а `depeg=0.05` задаёт сценарное падение цены базового актива на 5 %.
+
+После установки через CMake ту же справку выводит `"$HOME/.local/bin/defi-risk-engine" --help`. При запуске бинарника без аргументов текст справки выводится в stderr с кодом 2.
+
+Самопроверка обязательных полей: передайте пустой файл настроек. Ожидается сообщение `Ошибка: mode: обязательный параметр`, а `echo $?` должно вывести `1`.
+
+```bash
+sudo docker run --rm --network none defi-risk-engine:local --config /dev/null
+echo $?
+```
+
+Чтобы запустить выбранный режим со своими данными, перейдите к разделу [Как выбрать режим и параметры](#как-выбрать-режим-и-параметры). При запуске прогона движок отдельно печатает легенду выходных метрик, в том числе LTV и health factor. [Требование к настройкам](docs/requirements/functional.md#fr-mode-05-настройки) · [Требование к легенде](docs/requirements/functional.md#fr-out-01-легенда-метрик)
+
+### 5. Запустите пример и проверьте результат
+
+Команда создаёт виртуальную позицию Aave v3 и обрабатывает два исторических блока. Папка `runs/aave` принимает файлы из контейнера. После его завершения отчёт и журнал останутся в этой папке.
+
+```bash
 mkdir -p runs/aave
-docker run --rm --network none --read-only --user "$(id -u):$(id -g)" \
+sudo docker run --rm --network none --read-only --user "$(id -u):$(id -g)" \
   --mount "type=bind,source=$PWD/runs/aave,target=/work" \
   defi-risk-engine:local --config /usr/local/share/defi-risk-engine/examples/aave-july-2025/backtest.conf \
   > runs/aave/report.txt
 tail -n 1 runs/aave/report.txt
-cmp runs/aave/run.jsonl.gz examples/aave-july-2025/journal.jsonl.gz
-cmp runs/aave/report.txt examples/aave-july-2025/report.txt
+cmp runs/aave/run.jsonl.gz examples/aave-july-2025/journal.jsonl.gz &&
+  cmp runs/aave/report.txt examples/aave-july-2025/report.txt &&
+  echo 'Проверка пройдена: журнал и отчёт совпали с эталоном.'
 ```
 
 На двух блоках 22 824 251–22 824 252 от 1 июля 2025 года начальные 1 000 USDC дали **988,952096 USDC** при целевом LTV 60 %. В выводе `covered_blocks=2`, `rebalances=0`, `liquidations=0`. Успешный `cmp` завершается без вывода. Денежные поля отчёта с окончанием `_usdc` хранят миллионные доли USDC. Полный текст рекомендаций и итоговый JSON находятся в `runs/aave/report.txt`, параметры и события в `runs/aave/run.jsonl.gz`. [Настройки и эталонный результат](examples/aave-july-2025)
@@ -26,7 +85,7 @@ cmp runs/aave/report.txt examples/aave-july-2025/report.txt
 
 ```sh
 mkdir -p runs/control
-docker run --rm --network none --read-only --user "$(id -u):$(id -g)" \
+sudo docker run --rm --network none --read-only --user "$(id -u):$(id -g)" \
   --mount "type=bind,source=$PWD/runs/control,target=/work" \
   defi-risk-engine:local --config /usr/local/share/defi-risk-engine/examples/control.conf \
   > runs/control/report.txt
@@ -40,7 +99,7 @@ gzip -cd runs/control/decisions.jsonl.gz | head -n 2
 
 ```sh
 mkdir -p runs/replay
-docker run --rm --network none --read-only --user "$(id -u):$(id -g)" \
+sudo docker run --rm --network none --read-only --user "$(id -u):$(id -g)" \
   --mount "type=bind,source=$PWD/runs/replay,target=/work" \
   defi-risk-engine:local --config /usr/local/share/defi-risk-engine/examples/morpho-replay.conf \
   > runs/replay/report.txt
@@ -86,6 +145,23 @@ ctest --test-dir build --output-on-failure
 | `paper-trading` | Открывает виртуальную позицию, читает новые блоки и моделирует исполнение | `capital` в USDC и HTTPS-адрес `rpc` |
 | `live` | Читает баланс и долг публичного счёта, выводит рекомендации | Адрес счёта `account` и `rpc` |
 
+Для собственного прогона создайте рабочую папку и перейдите в неё.
+
+```bash
+mkdir -p ~/dre-run
+cd ~/dre-run
+```
+
+Создайте в этой папке `run.conf` с полями выбранного режима из таблицы выше. Для backtest поместите сюда также манифест и указанный в нём архив или файл записи. В конфиге используйте пути, доступные внутри контейнера. Команда подключает вашу папку как `/work`, где программа прочитает настройки и запишет журнал.
+
+```bash
+sudo docker run --rm --read-only --user "$(id -u):$(id -g)" \
+  --mount "type=bind,source=$PWD,target=/work" \
+  defi-risk-engine:local --config /work/run.conf
+```
+
+При установке через CMake из той же папки выполните `"$HOME/.local/bin/defi-risk-engine" --config run.conf`.
+
 Например, для paper-trading на Morpho с капиталом 100 USDC и целевым LTV 50 % сохраните в `runs/paper/run.conf` следующий текст. Укажите узел Ethereum mainnet с доступом к требуемой истории. Старт позиции зависит от срока погашения, доступного займа, котировок на размер сделки и данных оракула.
 
 ```ini
@@ -113,7 +189,7 @@ cp "$prefix/share/defi-risk-engine/examples/morpho-live.conf" runs/my-live/run.c
 ```sh
 (cd runs/paper && "$HOME/.local/bin/defi-risk-engine" --config run.conf)
 # Та же конфигурация в Docker
-docker run --rm -it --user "$(id -u):$(id -g)" \
+sudo docker run --rm -it --user "$(id -u):$(id -g)" \
   --mount "type=bind,source=$PWD/runs/paper,target=/work" \
   defi-risk-engine:local --config /work/run.conf
 ```
@@ -157,10 +233,10 @@ cp examples/morpho-history.conf runs/morpho-history/run.conf
   set -e
   cd runs/morpho-history
   for action in --check-history --prepare-history; do
-    docker run --rm --user "$(id -u):$(id -g)" --mount "type=bind,source=$PWD,target=/work" \
+    sudo docker run --rm --user "$(id -u):$(id -g)" --mount "type=bind,source=$PWD,target=/work" \
       defi-risk-engine:local "$action" /work/run.conf
   done
-  docker run --rm --network none --user "$(id -u):$(id -g)" --mount "type=bind,source=$PWD,target=/work" \
+  sudo docker run --rm --network none --user "$(id -u):$(id -g)" --mount "type=bind,source=$PWD,target=/work" \
     defi-risk-engine:local --config /work/run.conf > report.txt
   tail -n 1 report.txt
 )

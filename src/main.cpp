@@ -17,23 +17,57 @@
 
 namespace {
 
-constexpr const char* kUsage =
-    "defi-risk-engine --config <файл.conf> [--step]\n"
-    "defi-risk-engine --check-history <файл.conf>\n"
-    "defi-risk-engine --prepare-history <файл.conf> [--reuse <готовый.manifest> | --reuse-cache <частичный.manifest.rpc.sqlite>]\n"
-    "defi-risk-engine <залог PT> <цена PT в USDC> <долг USDC> <LLTV>\n"
-    "defi-risk-engine --help\n\n"
-    "В файле .conf задайте режим (mode) и один рынок (market).\n"
-    "  backtest       Виртуальная позиция на истории. Укажите capital и dataset или recording.\n"
-    "  paper-trading  Виртуальная позиция на новых блоках Ethereum. Укажите capital и rpc.\n"
-    "  live           Наблюдение за публичной позицией. Укажите account и rpc.\n"
-    "target задаёт целевой LTV в долях единицы, например 0.60.\n"
-    "journal задаёт путь выходного журнала относительно текущей папки (decisions.jsonl.gz).\n"
-    "--step включает пошаговый просмотр backtest на наборе SQLite Morpho.\n"
-    "Для истории укажите rpc, start_date и end_date в UTC: YYYY-MM-DD либо YYYY-MM-DDTHH:MM:SSZ.\n"
-    "Момент end_date исключается.\n"
-    "--check-history проверяет доступность рынка на границах периода.\n"
-    "--prepare-history собирает архив; затем --config запускает его офлайн.\n";
+constexpr const char* kUsage = R"(DeFi Risk Engine | справка
+
+Запуск
+  defi-risk-engine --help
+  defi-risk-engine --config run.conf [--step]
+  defi-risk-engine --check-history run.conf
+  defi-risk-engine --prepare-history run.conf [--reuse <готовый.manifest> | --reuse-cache <частичный.manifest.rpc.sqlite>]
+  defi-risk-engine <количество PT> <цена одного PT в USDC> <долг в USDC> <LLTV>
+  LLTV задаётся долей: 0.915 означает порог ликвидации при LTV 91,5 %.
+
+Для прогона создайте файл run.conf. На каждой строке запишите имя=значение.
+Обязательные поля для всех режимов:
+  mode        Режим работы. Выберите один из трёх вариантов ниже.
+  market      Идентификатор рынка Morpho (0x и 64 шестнадцатеричные цифры)
+              или aave-v3:0x<адрес залогового PT>.
+
+Что указать для выбранного режима:
+  backtest      Виртуальная позиция на истории. Нужны capital и один из dataset или recording.
+  paper-trading Виртуальная позиция на новых блоках. Нужны capital и rpc.
+  live          Рекомендации для реальной позиции. Нужны account и rpc.
+
+Деньги и данные:
+  capital     Собственный начальный капитал в USDC. Число больше нуля, до 6 знаков после точки.
+  account     Публичный Ethereum-адрес наблюдаемого счёта (0x и 40 шестнадцатеричных цифр).
+  rpc         HTTPS-адрес узла Ethereum. Несколько адресов разделяются запятыми.
+  dataset     Путь к манифесту исторического набора.
+  recording   В backtest читает сохранённый поток. В сетевом режиме сюда записывается поток.
+  journal     Путь выходного журнала решений. По умолчанию decisions.jsonl.gz.
+              Пути dataset и recording отсчитываются от файла настроек, journal от рабочей папки.
+
+Настройки риска (доли вводятся через точку):
+  target      Целевой LTV: долг / стоимость залога. По умолчанию 0.80 (80 %).
+  depeg       Сценарное падение цены базового актива. 0.05 означает 5 %.
+              Для Morpho с линейным дисконтом это обязательное поле.
+  epsilon     Предел вероятности ликвидации за горизонт TWAP. По умолчанию 0.0001 (0,01 %).
+              Допустимы значения строго между 0 и 1.
+  twap_horizon_seconds  Горизонт прогноза TWAP в секундах. По умолчанию 10800 (3 часа).
+  twap_paths            Число траекторий Монте-Карло. По умолчанию 200000.
+  twap_seed             Начальное число генератора для повторяемого прогноза. По умолчанию 0.
+  interval_minutes      Период вывода состояния в paper-trading и live. По умолчанию 10 минут.
+
+История за свой период:
+  start_date, end_date  Начало включается, конец исключается. Обе границы в UTC.
+                        Формат YYYY-MM-DD либо YYYY-MM-DDTHH:MM:SSZ.
+  history_bulk=sqd      При сборе разрешает пакетную загрузку данных о газе через SQD.
+  --check-history       Проверяет границы периода и наличие рынка через rpc.
+  --prepare-history     Собирает локальный архив для автономного запуска с --config.
+  --reuse               Использует чтения из архива, указанного готовым манифестом.
+  --reuse-cache         Продолжает сбор с сохранённым кешем чтений .rpc.sqlite.
+  --step                Пошаговый просмотр backtest на контрольном наборе SQLite Morpho.
+)";
 
 /// Разбирает число целиком; строку с лишними символами не принимает.
 std::optional<double> parse_number(std::string_view text) {
