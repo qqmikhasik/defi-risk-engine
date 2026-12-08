@@ -10,7 +10,7 @@
 
 ### 1. Подготовьте Git и Docker
 
-На чистой Ubuntu установите Git и Docker из репозитория Ubuntu и запустите службу. Если Git и Docker уже работают, перейдите к шагу 2.
+На чистой Ubuntu установите Git и Docker из репозитория Ubuntu и запустите службу. Когда apt предложит продолжить установку `[Y/n]`, нажмите Enter. Если Git и Docker уже работают, перейдите к шагу 2.
 
 ```bash
 sudo apt update
@@ -64,7 +64,7 @@ cmp runs/aave/run.jsonl.gz examples/aave-july-2025/journal.jsonl.gz &&
 
 ```sh
 mkdir -p runs/control
-docker run --rm --network none --read-only --user "$(id -u):$(id -g)" \
+sudo docker run --rm --network none --read-only --user "$(id -u):$(id -g)" \
   --mount "type=bind,source=$PWD/runs/control,target=/work" \
   defi-risk-engine:local --config /usr/local/share/defi-risk-engine/examples/control.conf \
   > runs/control/report.txt
@@ -78,7 +78,7 @@ gzip -cd runs/control/decisions.jsonl.gz | head -n 2
 
 ```sh
 mkdir -p runs/replay
-docker run --rm --network none --read-only --user "$(id -u):$(id -g)" \
+sudo docker run --rm --network none --read-only --user "$(id -u):$(id -g)" \
   --mount "type=bind,source=$PWD/runs/replay,target=/work" \
   defi-risk-engine:local --config /usr/local/share/defi-risk-engine/examples/morpho-replay.conf \
   > runs/replay/report.txt
@@ -151,7 +151,7 @@ cp "$prefix/share/defi-risk-engine/examples/morpho-live.conf" runs/my-live/run.c
 ```sh
 (cd runs/paper && "$HOME/.local/bin/defi-risk-engine" --config run.conf)
 # Та же конфигурация в Docker
-docker run --rm -it --user "$(id -u):$(id -g)" \
+sudo docker run --rm -it --user "$(id -u):$(id -g)" \
   --mount "type=bind,source=$PWD/runs/paper,target=/work" \
   defi-risk-engine:local --config /work/run.conf
 ```
@@ -195,10 +195,10 @@ cp examples/morpho-history.conf runs/morpho-history/run.conf
   set -e
   cd runs/morpho-history
   for action in --check-history --prepare-history; do
-    docker run --rm --user "$(id -u):$(id -g)" --mount "type=bind,source=$PWD,target=/work" \
+    sudo docker run --rm --user "$(id -u):$(id -g)" --mount "type=bind,source=$PWD,target=/work" \
       defi-risk-engine:local "$action" /work/run.conf
   done
-  docker run --rm --network none --user "$(id -u):$(id -g)" --mount "type=bind,source=$PWD,target=/work" \
+  sudo docker run --rm --network none --user "$(id -u):$(id -g)" --mount "type=bind,source=$PWD,target=/work" \
     defi-risk-engine:local --config /work/run.conf > report.txt
   tail -n 1 report.txt
 )
