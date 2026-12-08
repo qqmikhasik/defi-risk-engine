@@ -1,23 +1,61 @@
 # DeFi Risk Engine
 
-Консольная программа для оценки риска ликвидации позиции с залогом Pendle PT и долгом в USDC на Morpho и Aave v3. На каждом блоке движок считает долг и стоимость залога, оценивает риск, принимает решение и записывает его причины. Виртуальный приказ, выставленный на блоке N, может исполниться на N + 1. Подключение к Ethereum используется только для чтения. [Требования](docs/requirements/functional.md) · [Архитектура](docs/adr/architecture.md) · [Матрица критериев](docs/acceptance-matrix.md) · [Сценарий защиты](docs/defense.md)
+Консольная программа для оценки риска ликвидации позиции с залогом Pendle PT и долгом в USDC на Morpho и Aave v3. На каждом блоке движок считает долг и стоимость залога, оценивает риск, принимает решение и записывает его причины. Виртуальный приказ, выставленный на блоке N, может исполниться на N + 1. Подключение к Ethereum используется только для чтения. [Требования](docs/requirements/functional.md) · [Архитектура](docs/adr/architecture.md) · [Матрица критериев](docs/acceptance-matrix.md)
 
 Первый пример воспроизводит без сети два блока Aave. Чтобы исследовать свой период, начните с получасового примера Morpho в разделе «История за свой период». В обоих случаях программа выводит капитал и записывает каждое решение в журнал.
 
 ## Первый запуск в Docker
 
-Целевая платформа программы: Linux x86-64. Команды ниже рассчитаны на терминал Linux или WSL. На GitHub откройте нужную версию проекта, выберите **Code → Download ZIP**, распакуйте архив и перейдите в каталог с `Dockerfile`. Если у вас уже есть Git-копия, выполните команды из её корня и сохраните вывод `git rev-parse HEAD` вместе с результатом. Для сборки нужен доступ к Docker Hub и пакетам Ubuntu. Первый запуск ниже использует включённый в образ архив Ethereum mainnet. Программа рассчитывает виртуальную позицию Aave v3 с залогом PT-sUSDe-31JUL2025.
+Команды выполняются в терминале Linux. Для примера подойдёт Ubuntu 24.04 x86-64, в том числе в WSL 2. Для загрузки проекта и сборки образа нужен интернет. Сам тест использует архив Ethereum, включённый в образ.
 
-```sh
-docker build --platform linux/amd64 -t defi-risk-engine:local .
+### 1. Подготовьте Git и Docker
+
+На чистой Ubuntu установите Git и Docker из репозитория Ubuntu и запустите службу. Если Git и Docker уже работают, перейдите к шагу 2.
+
+```bash
+sudo apt update
+sudo apt install ca-certificates git docker.io docker-buildx
+sudo systemctl start docker
+sudo docker version
+```
+
+В выводе `docker version` должны быть разделы `Client` и `Server`. В примере доступ к системной службе Docker даёт `sudo`. Если у вашего пользователя уже есть доступ к Docker, можно выполнять команды `docker` без `sudo`.
+
+### 2. Создайте рабочую папку и скачайте проект
+
+```bash
+mkdir -p ~/projects
+cd ~/projects
+git clone --branch main https://github.com/qqmikhasik/defi-risk-engine.git
+cd defi-risk-engine
+ls Dockerfile
+git rev-parse --short HEAD
+```
+
+Git создаст папку `~/projects/defi-risk-engine`. Если вы скачали ZIP с GitHub, распакуйте его и перейдите в каталог, в котором `ls Dockerfile` выводит `Dockerfile`. Следующие команды выполняйте из этого каталога.
+
+### 3. Соберите образ
+
+```bash
+sudo docker build --platform linux/amd64 -t defi-risk-engine:local .
+```
+
+Точка в конце команды указывает каталог с исходниками. Docker соберёт программу по `Dockerfile` и сохранит образ под именем `defi-risk-engine:local`.
+
+### 4. Запустите пример и проверьте результат
+
+Команда создаёт виртуальную позицию Aave v3 и обрабатывает два исторических блока. Папка `runs/aave` принимает файлы из контейнера. После его завершения отчёт и журнал останутся в этой папке.
+
+```bash
 mkdir -p runs/aave
-docker run --rm --network none --read-only --user "$(id -u):$(id -g)" \
+sudo docker run --rm --network none --read-only --user "$(id -u):$(id -g)" \
   --mount "type=bind,source=$PWD/runs/aave,target=/work" \
   defi-risk-engine:local --config /usr/local/share/defi-risk-engine/examples/aave-july-2025/backtest.conf \
   > runs/aave/report.txt
 tail -n 1 runs/aave/report.txt
-cmp runs/aave/run.jsonl.gz examples/aave-july-2025/journal.jsonl.gz
-cmp runs/aave/report.txt examples/aave-july-2025/report.txt
+cmp runs/aave/run.jsonl.gz examples/aave-july-2025/journal.jsonl.gz &&
+  cmp runs/aave/report.txt examples/aave-july-2025/report.txt &&
+  echo 'Проверка пройдена: журнал и отчёт совпали с эталоном.'
 ```
 
 На двух блоках 22 824 251–22 824 252 от 1 июля 2025 года начальные 1 000 USDC дали **988,952096 USDC** при целевом LTV 60 %. В выводе `covered_blocks=2`, `rebalances=0`, `liquidations=0`. Успешный `cmp` завершается без вывода. Денежные поля отчёта с окончанием `_usdc` хранят миллионные доли USDC. Полный текст рекомендаций и итоговый JSON находятся в `runs/aave/report.txt`, параметры и события в `runs/aave/run.jsonl.gz`. [Настройки и эталонный результат](examples/aave-july-2025)
