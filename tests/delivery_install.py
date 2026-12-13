@@ -46,6 +46,10 @@ def main():
         help_text = run(binary, work, "--help")
         for keyword in ("--config", "backtest", "paper-trading", "live", "--step", "--check-history", "--prepare-history"):
             assert keyword in help_text, keyword
+        for field, detail in (("capital", "USDC"), ("target", "LTV"), ("depeg", "0.05"),
+                              ("epsilon", "0.0001"), ("twap_horizon_seconds", "10800")):
+            assert any(line.lstrip().startswith(field + " ") and detail in line
+                       for line in help_text.splitlines()), (field, detail)
         control = check_example(binary, examples, work, "control.conf", "decisions.jsonl.gz", 10)
         assert control["final_equity_usdc"] == "1000000000" and control["rebalances"] == 1, control
         replay = check_example(binary, examples, work, "morpho-replay.conf", "morpho-replay.jsonl.gz", 80)
